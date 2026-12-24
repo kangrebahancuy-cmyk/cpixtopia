@@ -271,6 +271,36 @@ Perbaikan putaran ini (versi **0.1.5**):
    hanya fungsi yang tidak pernah dipanggil).
 5. Dua test baru: ping dibatasi sesuai interval, dan `--no-ping` benar-benar tidak mengirim ping.
 
+## Putaran 15 (0.1.7) — paket world disamakan byte-per-byte dengan `example/fix-critical=login`
+
+Pemain masih kembali ke loading awal saat masuk world, jadi putaran ini membandingkan langsung
+dengan sumber yang dipakai user. Isi `example/fix-critical=login/PixelWorldsServer2` ternyata
+**dua** implementasi: sisa kode lama (`World/`, `Networking/`, `DataManagement/`) dan implementasi
+v103 yang benar-benar jalan (`Protocol/`, `Server/`, `DataAccess/`, MongoDB.Bson, DI hosting —
+`Program.cs` memakai yang kedua). Selisih yang ditemukan:
+
+| # | Server ini (0.1.6) | Referensi yang jalan | Akibat di client |
+| --- | --- | --- | --- |
+| 1 | ukuran world di `WorldSizeSettings` | `WorldSizeSettingsType` | array layer 0×0 → `Destination array was not long enough` |
+| 2 | key rating legacy (`WorldRatingsKey`, `RatingBoardCountKey`, `WorldTagKey`, `PlayerMaxDeathsCountKey`, `RatingBoardDateTimeKey`), `WorldItems` kosong tanpa urutan baku | urutan baku `GetWorldResponse` + `WorldRandomEvents`, `PlantedSeeds`, `WorldItems`, `InventoryId`, `WorldItemId` | paket tidak dikenali |
+| 3 | `GSb` di-*echo* ke client, `A`/`iEC`/`ULS`/`gLSI`/`WREU` dijawab ping | `IgnoredPacket` — semuanya diabaikan | `PACKET ERROR!` tepat saat world dimuat |
+| 4 | `isLoadingWorld = true` setelah `GWC`, hanya `GSb` yang membatalkan | tidak ada gate; server terus mengirim | `rOP`/`AnP`/chat tertahan di antrean |
+| 5 | LZMA dengan `DictionarySize = 512000` | properti default encoder (`LZMATools.cs`) | properti decode berbeda |
+| 6 | `JR.UNAVAILABLE = 2` | `WorldJoinResult.WorldUnavailable = 8` | hasil join salah arti |
+| 7 | balasan `TTjW` hanya `JR` | `WN` + `JR` + `WB` | client tidak tahu world mana yang di-*ack* |
+
+Perbaikan 0.1.7 (semua di atas), plus dua test baru:
+
+- `integration/VChk + GPd + TUTORIAL2 world load` sekarang memeriksa **seluruh 28 key** paket world
+  beserta `WorldSizeSettingsType`, `WorldStartPoint`, `WorldLayoutType{Count}`, dan keempat
+  `*HitBuffers`.
+- `integration/ignored requests stay unanswered (GSb, A, ULS, ...)` memastikan `GSb`, `A`, `iEC`,
+  `ULS`, `gLSI`, `WREU`, `TState`, `GFLi` tidak dijawab sama sekali.
+
+Status: **in-game belum PASS.** Login dan lobby PASS (dibuktikan screenshot user pada 0.1.5).
+World: **FAIL** pada 0.1.6 (client kembali ke loading), perbaikan 0.1.7 belum diverifikasi karena
+sandbox ini tidak punya .NET SDK. Dokumentasi tidak mengklaim in-game PASS.
+
 ## Putaran 14 (0.1.6) — login & lobby PASS, world packet diperbaiki
 
 Hasil uji user pada `0.1.5` mengubah gambaran sepenuhnya:

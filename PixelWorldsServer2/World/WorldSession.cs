@@ -283,6 +283,15 @@ namespace PixelWorldsServer2.World
             return tiles[x, y];
         }
 
+        /// <summary>
+        /// Builds the world document that is compressed into "GWC".
+        ///
+        /// The key set, the key order and the value shapes are a transcription of the response of
+        /// the reference server (example/fix-critical=login -> Protocol/Packet/Response/
+        /// GetWorldResponse.cs). That client rejects anything else: with the older layout (no
+        /// "WorldSizeSettingsType", extra legacy rating keys, "Count" defaults instead of the
+        /// layout enum) it drops back to the loading screen as soon as the world arrives.
+        /// </summary>
         public BSONObject Serialize()
         {
             BSONObject wObj = new BSONObject();
@@ -307,7 +316,7 @@ namespace PixelWorldsServer2.World
                 int y = i / width;
 
                 if (x == SpawnPointX && y == SpawnPointY)
-                    tiles[x, y].fg.id = 110;
+                    tiles[x, y].fg.id = 110; // EntrancePortal, same tile the reference server uses
 
                 if (tiles[x, y].fg.id != 0) Buffer.BlockCopy(BitConverter.GetBytes(tiles[x, y].fg.id), 0, blockLayerData, pos, 2);
                 if (tiles[x, y].bg.id != 0) Buffer.BlockCopy(BitConverter.GetBytes(tiles[x, y].bg.id), 0, backgroundLayerData, pos, 2);
@@ -318,22 +327,45 @@ namespace PixelWorldsServer2.World
 
             wObj[MsgLabels.MessageID] = MsgLabels.Ident.GetWorld;
             wObj["World"] = WorldName;
+
+            // Values of the reference defaults: WorldLayoutType.Basic, LayerBackgroundType.
+            // ForestBackground, WeatherType.None, LightingType.None, WorldMusicIndex 0 and
+            // GravityMode.Normal. The client reads the enum value from "Count" (and "GM" for the
+            // gravity mode) - not from a plain integer, which is what the old code sent.
+            BSONObject wLayoutType = new BSONObject();
+            wLayoutType["Count"] = 0;
+            BSONObject wBackgroundType = new BSONObject();
+            wBackgroundType["Count"] = 0;
+            BSONObject wWeatherType = new BSONObject();
+            wWeatherType["Count"] = 0;
+            BSONObject wLightingType = new BSONObject();
+            wLightingType["Count"] = 0;
+            BSONObject wMusicIndex = new BSONObject();
+            wMusicIndex["Count"] = 0;
+            BSONObject wGravityMode = new BSONObject();
+            wGravityMode["GM"] = 0;
+
+            BSONObject wStartPoint = new BSONObject();
+            wStartPoint["x"] = (int)SpawnPointX;
+            wStartPoint["y"] = (int)SpawnPointY;
+
+            BSONObject wSizeSettings = new BSONObject();
+            wSizeSettings["WorldSizeX"] = width;
+            wSizeSettings["WorldSizeY"] = height;
+
+            wObj["WorldLayoutType"] = wLayoutType;
+            wObj["WorldBackgroundType"] = wBackgroundType;
+            wObj["WorldWeatherType"] = wWeatherType;
+            wObj["WorldLightingType"] = wLightingType;
+            wObj["WorldMusicIndex"] = wMusicIndex;
+            wObj["WorldGravityMode"] = wGravityMode;
+            wObj["WorldStartPoint"] = wStartPoint;
+            wObj["WorldSizeSettingsType"] = wSizeSettings;
+
             wObj["BlockLayer"] = blockLayerData;
             wObj["BackgroundLayer"] = backgroundLayerData;
             wObj["WaterLayer"] = waterLayerData;
             wObj["WiringLayer"] = wiringLayerData;
-
-            BSONObject cObj = new BSONObject();
-            cObj["Count"] = collectables.Values.Count;
-
-            for (int i = 0; i < collectables.Values.Count; i++)
-            {
-                var col = collectables.ElementAt(i).Value.GetAsBSON();
-                var kv = collectables.ElementAt(i);
-
-                col["CollectableID"] = kv.Key;
-                cObj[$"C{i}"] = col;
-            }
 
             List<int>[] layerHits = new List<int>[4];
             for (int j = 0; j < layerHits.Length; j++)
@@ -357,71 +389,31 @@ namespace PixelWorldsServer2.World
             wObj["BlockLayerHitBuffers"] = layerHitBuffers[0];
             wObj["BackgroundLayerHitBuffers"] = layerHitBuffers[1];
             wObj["WaterLayerHitBuffers"] = layerHitBuffers[2];
-
-            // This used to write "WiringLayerHits" a second time, so the wiring hit buffers were
-            // never sent and the client received the hit array twice.
             wObj["WiringLayerHitBuffers"] = layerHitBuffers[3];
 
-            // change to template null count for optimization soon...
-            BSONObject wLayoutType = new BSONObject();
-            wLayoutType["Count"] = 0;
-            BSONObject wBackgroundType = new BSONObject();
-            wBackgroundType["Count"] = 0;
-            BSONObject wMusicSettings = new BSONObject();
-            wMusicSettings["Count"] = 0;
+            BSONObject cObj = new BSONObject();
+            cObj["Count"] = collectables.Count;
 
-            BSONObject wStartPoint = new BSONObject();
-            wStartPoint["x"] = (int)SpawnPointX; wStartPoint["y"] = (int)SpawnPointY;
+            foreach (var kv in collectables)
+            {
+                BSONObject col = kv.Value.GetAsBSON();
+                col["CollectableID"] = kv.Key;
+                cObj[$"C{kv.Key}"] = col;
+            }
 
-            BSONObject wSizeSettings = new BSONObject();
-            wSizeSettings["WorldSizeX"] = width; wSizeSettings["WorldSizeY"] = height;
-            BSONObject wGravityMode = new BSONObject();
-            wGravityMode["GM"] = 0; // v103 reads the gravity mode from "GM", not from "Count"
-            BSONObject wRatings = new BSONObject();
-            wRatings["Count"] = 0;
-            BSONObject wRaceScores = new BSONObject();
-            wRaceScores["Count"] = 0;
-            BSONObject wLightingType = new BSONObject();
-            wLightingType["Count"] = 0;
-
-
-            wObj["WorldLayoutType"] = wLayoutType;
-            wObj["WorldBackgroundType"] = wBackgroundType;
-            wObj["WorldMusicIndex"] = wMusicSettings;
-            wObj["WorldStartPoint"] = wStartPoint;
-            wObj["WorldItemId"] = 0;
-
-            // The v103 client reads the world size from "WorldSizeSettingsType" (see
-            // example/Pixel-Worlds-Server-main -> GetWorldResponse). Sending only
-            // "WorldSizeSettings" leaves the client with a 0x0 world, and the layer arrays it
-            // then copies into are zero length - which is exactly the client side
-            // "Destination array was not long enough" crash on world load. Both keys are sent so
-            // older readers keep working.
-            wObj["WorldSizeSettingsType"] = wSizeSettings;
-            wObj["WorldSizeSettings"] = wSizeSettings;
-
-            wObj["WorldGravityMode"] = wGravityMode;
-            wObj["WorldRatingsKey"] = wRatings;
-            wObj["WorldItemId"] = 1;
-            wObj["InventoryId"] = 1;
-            wObj["RatingBoardCountKey"] = 0;
-            wObj["QuestStarterItemSummerCountKey"] = 0;
-            wObj["WorldRaceScoresKey"] = wRaceScores;
-            wObj["WorldTagKey"] = 0;
-            wObj["PlayerMaxDeathsCountKey"] = 0;
-            wObj["RatingBoardDateTimeKey"] = DateTimeOffset.UtcNow.Date;
-            wObj["WorldLightingType"] = wLightingType;
-            wObj["WorldWeatherType"] = wLightingType;
-            wObj["WorldItems"] = new BSONObject();
-
-            BSONObject pObj = new BSONObject();
-
-            wObj["PlantedSeeds"] = pObj;
             wObj["Collectables"] = cObj;
 
             BSONObject wRandomEvents = new BSONObject();
             wRandomEvents["Count"] = 0;
             wObj["WorldRandomEvents"] = wRandomEvents;
+
+            // "W x y" entries in the reference implementation; empty documents when the world has
+            // no seeds and no world items.
+            wObj["PlantedSeeds"] = new BSONObject();
+            wObj["WorldItems"] = new BSONObject();
+
+            wObj["InventoryId"] = colID;
+            wObj["WorldItemId"] = 0;
 
             return wObj;
         }

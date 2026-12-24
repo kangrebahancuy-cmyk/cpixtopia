@@ -38,6 +38,7 @@ namespace PixelWorldsServer2.Tests
             tests.Add(new TestCase("integration/pings are throttled to the configured interval", PingsAreThrottled));
             tests.Add(new TestCase("integration/--no-ping sends no ping at all", PingsCanBeDisabled));
             tests.Add(new TestCase("integration/default GPd reply keeps the captured packet shape", CapturePlayerDataMode));
+            tests.Add(new TestCase("integration/ignored requests stay unanswered (GSb, A, ULS, ...)", IgnoredRequestsStaySilent));
         }
 
         // ------------------------------------------------------------------ helpers
@@ -144,7 +145,17 @@ namespace PixelWorldsServer2.Tests
                     Check.True(BsonHelper.GetInt(pd, "slots", 0) > 0, "the inventory slot count is sent to the client");
                     Check.NotNull(BsonHelper.GetBinary(pd, "inv"), "the inventory is sent to the client");
 
-                    Check.True(client.JoinWorld("TUTORIAL2"), "joining TUTORIAL2 has to succeed");
+                    BSONObject joinRequest = new BSONObject("TTjW");
+                    joinRequest["W"] = "TUTORIAL2";
+                    joinRequest["WB"] = 0;
+                    joinRequest["Amt"] = 0;
+                    client.Send(joinRequest);
+
+                    BSONObject joinReply = client.WaitFor("TTjW", 8000);
+                    Check.NotNull(joinReply, "TTjW has to be answered");
+                    Check.Equal(0, BsonHelper.GetInt(joinReply, "JR", -1), "the join result is Ok (0)");
+                    Check.Equal("TUTORIAL2", BsonHelper.GetString(joinReply, "WN", string.Empty), "the reply echoes the world name like the reference TryToJoinWorldResponse");
+                    Check.Equal(0, BsonHelper.GetInt(joinReply, "WB", -1), "the reply echoes the biome");
 
                     BSONObject worldPacket = client.LoadWorld("TUTORIAL2");
                     Check.NotNull(worldPacket, "the world has to be sent (GWC)");
@@ -157,11 +168,6 @@ namespace PixelWorldsServer2.Tests
                     Check.NotNull(world, "the world payload has to decompress");
                     Check.Equal("TUTORIAL2", BsonHelper.GetString(world, "World", string.Empty), "world name inside the payload");
 
-                    BSONObject size = BsonHelper.GetObject(world, "WorldSizeSettings");
-                    Check.NotNull(size, "the world size is part of the payload");
-                    Check.Equal(80, BsonHelper.GetInt(size, "WorldSizeX", 0), "world width");
-                    Check.Equal(60, BsonHelper.GetInt(size, "WorldSizeY", 0), "world height");
-
                     // The v103 client reads the size from "WorldSizeSettingsType"; without it the
                     // layer arrays it allocates are empty and loading the world throws.
                     BSONObject sizeType = BsonHelper.GetObject(world, "WorldSizeSettingsType");
@@ -172,6 +178,33 @@ namespace PixelWorldsServer2.Tests
                     BSONObject gravity = BsonHelper.GetObject(world, "WorldGravityMode");
                     Check.NotNull(gravity, "the payload carries WorldGravityMode");
                     Check.Equal(0, BsonHelper.GetInt(gravity, "GM", -1), "gravity mode normal");
+
+                    // The whole key set of the reference GetWorldResponse: a missing key makes the
+                    // client drop back to the loading screen.
+                    string[] referenceKeys =
+                    {
+                        "ID", "World", "WorldLayoutType", "WorldBackgroundType", "WorldWeatherType",
+                        "WorldLightingType", "WorldMusicIndex", "WorldGravityMode", "WorldStartPoint",
+                        "WorldSizeSettingsType", "BlockLayer", "BackgroundLayer", "WaterLayer",
+                        "WiringLayer", "BlockLayerHits", "BackgroundLayerHits", "WaterLayerHits",
+                        "WiringLayerHits", "BlockLayerHitBuffers", "BackgroundLayerHitBuffers",
+                        "WaterLayerHitBuffers", "WiringLayerHitBuffers", "Collectables",
+                        "WorldRandomEvents", "PlantedSeeds", "WorldItems", "InventoryId", "WorldItemId"
+                    };
+
+                    foreach (string key in referenceKeys)
+                    {
+                        Check.True(world.ContainsKey(key), "the world payload carries '" + key + "' like the reference server");
+                    }
+
+                    Check.Equal("Gw", BsonHelper.GetString(world, "ID", string.Empty), "the world document is a Gw packet");
+
+                    BSONObject startPoint = BsonHelper.GetObject(world, "WorldStartPoint");
+                    Check.NotNull(startPoint, "the payload carries WorldStartPoint");
+
+                    BSONObject layout = BsonHelper.GetObject(world, "WorldLayoutType");
+                    Check.NotNull(layout, "the payload carries WorldLayoutType");
+                    Check.Equal(0, BsonHelper.GetInt(layout, "Count", -1), "layout type Basic is stored in Count");
 
                     // 80 * 60 tiles, two bytes per layer entry.
                     Check.Equal(9600, BsonHelper.GetBinary(world, "BlockLayer").Length, "block layer size");
@@ -228,6 +261,27 @@ namespace PixelWorldsServer2.Tests
                 Check.Equal(BsonHelper.GetInt(captured, "NV", 0), BsonHelper.GetInt(login, "NV", 0), "NV is passed through unchanged");
                 Check.Equal(BsonHelper.GetString(captured, "Wo", "-"), BsonHelper.GetString(login, "Wo", "-"), "Wo is passed through unchanged");
                 Check.Equal(client.UserID.ToString("X8"), BsonHelper.GetString(login, "U", string.Empty), "U carries our account id");
+            }
+        }
+
+        /// <summary>
+        /// The reference server ignores GSb/A/iEC/ULS/gLSI/WREU/TState (IgnoredPacket) and answers
+        /// nothing. Echoing GSb back was what made the client throw while it was still loading the
+        /// world: it reads it as scoreboard data.
+        /// </summary>
+        private static void IgnoredRequestsStaySilent()
+        {
+            using (ServerHarness harness = ServerHarness.Start())
+            using (TestClient client = LoginAndJoin(harness))
+            {
+                string[] ignored = { "GSb", "A", "iEC", "ULS", "gLSI", "WREU", "TState", "GFLi" };
+
+                foreach (string id in ignored)
+                {
+                    client.Send(new BSONObject(id));
+                    BSONObject reply = client.WaitFor(id, 400);
+                    Check.True(reply == null, "the server must not answer '" + id + "' (the reference ignores it)");
+                }
             }
         }
 

@@ -329,12 +329,19 @@ namespace PixelWorldsServer2.Networking.Server
                     HandleGetWorld(p, mObj);
                     break;
 
-                case "GSb":
-                    if (p != null)
-                    {
-                        p.isLoadingWorld = false;
-                        p.Send(ref mObj);
-                    }
+                // The reference server (example/fix-critical=login -> Server/Event/EventHandler.cs,
+                // IgnoredPacket) does not answer any of these. Answering them is worse than
+                // ignoring them: an echoed "GSb" (scoreboard data) makes the client throw while it
+                // is still loading the world, and it drops back to the loading screen.
+                case "GSb": // scoreboard data
+                case "GFLi": // friend list
+                case "A": // achievement progress
+                case "iEC": // instruction event completed
+                case "ULS": // update location status
+                case "gLSI": // live stream info
+                case "WREU": // world random event update
+                case "BcsU":
+                case "TState":
                     break;
 
                 case "WCM":
@@ -358,9 +365,16 @@ namespace PixelWorldsServer2.Networking.Server
                     break;
 
                 case "rOP": // request other players
-                    HandleSpawnPlayer(p, mObj);
-                    HandleRequestOtherPlayers(p, mObj);
-                    break;
+                    {
+                        // The reference answers rOP with an empty packet of the same ID before it
+                        // tells the other players about us, and the client waits for that one.
+                        BSONObject rsp = new BSONObject("rOP");
+                        p?.Send(ref rsp);
+
+                        HandleSpawnPlayer(p, mObj);
+                        HandleRequestOtherPlayers(p, mObj);
+                        break;
+                    }
 
                 case "GM":
                     HandleGlobalMessage(p, mObj);
@@ -909,11 +923,24 @@ namespace PixelWorldsServer2.Networking.Server
             }
 
             string worldName = BsonHelper.GetString(bObj, "W", string.Empty);
+            int biome = BsonHelper.GetInt(bObj, MsgLabels.WorldBiome, 0);
 
             Util.Log($"Player with userID: {p.Data.UserID} is trying to join world '{worldName}' [{pServer.GetPlayersIngameCount()} players online]...");
 
+            // The answer of the reference server carries the world name and the biome back
+            // (TryToJoinWorldResponse in example/fix-critical=login). The client echoes them when
+            // it asks for the world, and it stays on the loading screen when WN is missing.
             BSONObject resp = new BSONObject(MsgLabels.Ident.TryToJoinWorld);
+            resp[MsgLabels.WorldName] = worldName;
+            resp[MsgLabels.WorldBiome] = biome;
             resp[MsgLabels.JoinResult] = (int)MsgLabels.JR.UNAVAILABLE;
+
+            if (biome != 0) // only BasicWorldBiome.Forest is generated
+            {
+                resp[MsgLabels.JoinResult] = (int)MsgLabels.JR.UNAVAILABLE;
+                p.Send(ref resp);
+                return;
+            }
 
             if (worldName.Length == 0 || worldName.Length > 40 || SQLiteManager.HasIllegalChar(worldName))
             {
@@ -971,9 +998,13 @@ namespace PixelWorldsServer2.Networking.Server
             resp["W"] = Util.LZMAHelper.CompressLZMA(SimpleBSON.Dump(wObj));
 
             p.Send(ref resp);
-            p.Tick();
 
-            p.isLoadingWorld = true;
+            // The reference server has no "loading" gate: it answers GWC and keeps ticking, so the
+            // packets the client asks for right after the world (rOP, mP, ...) are sent. Leaving
+            // isLoadingWorld set meant every queued packet stayed in the queue forever, because
+            // the tick loop skips loading players.
+            p.isLoadingWorld = false;
+            p.Tick();
         }
 
         public void HandleLeaveWorld(Player p, BSONObject bObj)

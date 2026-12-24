@@ -485,23 +485,27 @@ namespace PixelWorldsServer2
                 if (uncompressed == null)
                     return Array.Empty<byte>();
 
+                // Exactly what the reference server does (example/fix-critical=login ->
+                // Protocol/Utils/LZMATools.cs): default encoder properties, 5 bytes of coder
+                // properties, then the uncompressed size as Int64. The old code forced
+                // DictionarySize = 512000, which changes the properties the client has to accept.
                 SevenZip.Compression.LZMA.Encoder encoder = new SevenZip.Compression.LZMA.Encoder();
 
                 using (Stream input = new MemoryStream(uncompressed))
                 {
-                    using (Stream output = new MemoryStream(512000))
+                    using (MemoryStream output = new MemoryStream())
                     {
-                        encoder.SetCoderProperties(
-                            new CoderPropID[] { CoderPropID.DictionarySize },
-                            new object[] { (int)512000 });
+                        using (BinaryWriter writer = new BinaryWriter(output, Encoding.UTF8, true))
+                        {
+                            encoder.WriteCoderProperties(output);
+                            writer.Write((long)uncompressed.Length);
+                            writer.Flush();
 
-                        encoder.WriteCoderProperties(output);
-                        output.Write(BitConverter.GetBytes(input.Length), 0, 8);
-                        encoder.Code(input, output, input.Length, -1L, null);
+                            encoder.Code(input, output, uncompressed.Length, -1L, null);
+                            writer.Flush();
 
-                        output.Flush();
-
-                        return ((MemoryStream)output).ToArray();
+                            return output.ToArray();
+                        }
                     }
                 }
             }

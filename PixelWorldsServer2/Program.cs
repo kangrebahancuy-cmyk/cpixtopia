@@ -32,8 +32,8 @@ namespace PixelWorldsServer2
         /// is the single most common reason for "the fix did not change anything".
         /// </summary>
         private const string BuildFeatures =
-            "Build features: client-login-registry-fix, empty-batch-ok, no-pre-login-ping, ping-throttle, --game-version, --login-replay, --no-ping, --pd-full, world-size-settings-type, --trace, --no-client-identity";
-        private const string Version = "0.1.6";
+            "Build features: client-login-registry-fix, empty-batch-ok, no-pre-login-ping, ping-throttle, --game-version, --login-replay, --no-ping, --pd-full, world-size-settings-type, reference-world-packet, silent-ignored-requests, --trace, --no-client-identity";
+        private const string Version = "0.1.7";
 
         private static int Main(string[] args)
         {

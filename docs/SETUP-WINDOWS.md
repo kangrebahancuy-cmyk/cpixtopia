@@ -295,15 +295,25 @@ Arti tiap kemungkinan:
 
      Kalau `--pd-full` membuat client berhenti lagi, laporkan — kita bagi per field. Jangan pakai
      `--pd-full` saat ingin main normal sampai itu terbukti aman.
-- **(1)-(4) muncul, client sempat masuk lobby lalu memutus koneksi saat masuk world** (baris log
-  terakhir `-> ...B [GWC]`, `-> ...B [p,GSb]`, lalu `the client closed the connection`; di
-  `Player.log` ada `Destination array was not long enough` / `PACKET ERROR!`) → paket world kita
-  tidak cocok dengan client. Penyebab yang sudah diperbaiki di 0.1.6: ukuran world dulu dikirim
-  dengan key `WorldSizeSettings`, sedangkan client v103 membacanya dari **`WorldSizeSettingsType`**;
-  tanpa key itu client mengalokasikan array layer berukuran 0 lalu gagal menyalin 9600 byte data
-  blok. Build 0.1.6 mengirim **keduanya** (plus `WorldGravityMode`, `WorldRandomEvents`, dan
-  `WiringLayerHitBuffers` yang sebelumnya tidak pernah terkirim). Kalau masih gagal, jalankan
-  dengan `--trace` dan kirim 30 baris terakhir log server + 60 baris terakhir `Player.log`.
+- **Client kembali ke loading awal saat masuk world** (di `Player.log` ada `PACKET ERROR!`) → paket
+  `GWC` tidak cocok dengan client. Yang diperbaiki di **0.1.7** setelah membandingkan langsung dengan
+  `example/fix-critical=login`:
+  1. `WorldSizeSettingsType` (bukan `WorldSizeSettings`) — client membaca ukuran world dari situ;
+     tanpa itu array layer berukuran 0 dan penyalinan 9600 byte data blok gagal.
+  2. Urutan + set key paket world disamakan dengan `Protocol/Packet/Response/GetWorldResponse.cs`,
+     termasuk `WorldGravityMode {GM}`, `WorldRandomEvents {Count}`, `PlantedSeeds`, `WorldItems`,
+     `InventoryId`, `WorldItemId`; key rating legacy dibuang.
+  3. `GSb` (data scoreboard) tidak lagi dijawab. Server pembanding mengabaikannya
+     (`IgnoredPacket`); *echo* `GSb` membuat client melempar exception saat masih memuat world.
+     `A`, `iEC`, `ULS`, `gLSI`, `WREU`, `TState`, `GFLi` juga diabaikan tanpa jawaban.
+  4. Paket tidak lagi ditahan setelah `GWC`: `HandleGetWorld` dulu menyetel `isLoadingWorld = true`
+     dan hanya `GSb` yang membatalkannya, sehingga `rOP`/`AnP`/chat tidak pernah terkirim.
+  5. Kompresi LZMA disamakan dengan `Protocol/Utils/LZMATools.cs` (properti default encoder).
+  6. Balasan `TTjW` membawa `WN` + `WB`, dan enum `JR` disamakan dengan `WorldJoinResult` v103.
+
+  Kalau `0.1.7` masih kembali ke loading, jalankan `scripts\run.bat --trace`, lalu kirim 30 baris
+  terakhir log server + 60 baris terakhir `Player.log`, dan coba juga `--pd-full` (server pembanding
+  mengirim seluruh `pD` dari database, bukan rekaman).
 - **Ada `[WARN] Unhandled message '<ID>'`** tepat sebelum error → client menunggu jawaban paket
   yang belum diimplementasikan; itulah yang harus ditambahkan.
 - **`{mc: 0}` (batch kosong) itu normal.** Client v103 memang mengirim BSON
@@ -492,7 +502,8 @@ command `save` lalu copy). Semua data player (gems, bytecoins, rank, inventory, 
 | Client stuck setelah login, tidak masuk lobby | client gagal di tahap Cognito (sisi client), atau client bukan v103 → pakai client yang sama dengan `example/Pixel-Worlds-Server-main` |
 | Log berhenti di `GPd answered ...` lalu client kirim `ST` dan disconnect tiap ±1 detik | client menolak balasan `GPd`. Lihat log client (`%USERPROFILE%\AppData\LocalLow\Kukouri\Pixel Worlds\Player.log`), lalu uji `scripts\run.bat --trace --login-replay` (pakai balasan rekaman dari `player.dat`) — lihat 8.1 |
 | Terlalu banyak baris `36B [p]` di log | build lama mengirim satu ping per tick (30-60/detik). Build sekarang: maksimal 1 ping/detik (`--ping-interval-ms`). Jangan pakai `--no-ping` untuk main normal — tanpa ping client diputus |
-| Client sampai lobby, lalu `client closed the connection` tepat setelah `[GWC]` dan di `Player.log` ada `Destination array was not long enough` | paket world tidak sesuai client v103. 0.1.6 mengirim `WorldSizeSettingsType` + `WiringLayerHitBuffers` + `WorldGravityMode`; pastikan log memuat `Version 0.1.6` dan build features `world-size-settings-type` |
+| Client kembali ke loading awal saat masuk world (`Player.log`: `PACKET ERROR!`) | paket `GWC` tidak sesuai client v103. 0.1.7 memakai bentuk paket server pembanding (`example/fix-critical=login`), mengabaikan `GSb`/`A`/`iEC`/`ULS`/`gLSI`/`WREU`, dan tidak lagi menahan paket setelah world. Pastikan log memuat `Version 0.1.7` + build features `reference-world-packet, silent-ignored-requests` |
+| Masih kembali ke loading walau `0.1.7` | coba kirim `pD` penuh seperti server pembanding: `scripts\run.bat --trace --pd-full` (server pembanding mengirim seluruh dokumen pemain dari database, bukan rekaman) |
 | Inventory/gems di client tidak sama dengan database | default 0.1.6 memakai mode capture (isi `pD` rekaman). Jalankan dengan `--pd-full` untuk data dari database |
 | `Could not open the SQLite database` | folder read-only / file DB terkunci antivirus atau OneDrive → pindahkan folder ke `C:\PWServer` di luar OneDrive |
 | `player.dat has no pD document` (warning) | `player.dat` tidak ada/rusak → pastikan file asli dari repo ada di folder `--root` |

@@ -26,6 +26,8 @@ namespace PixelWorldsServer2.DataManagement
         public const string SequencingInterval = "SSlp";
         public const string TimeStamp = "STime";
         public const string JoinResult = "JR";
+        public const string WorldName = "WN";
+        public const string WorldBiome = "WB";
         public const string ChatMessageBinary = "CmB";
         public const string Time = "T";
         public const string DestroyBlockBlockType = "DBBT";
@@ -33,12 +35,24 @@ namespace PixelWorldsServer2.DataManagement
 
         public static BSONObject pingBson = new BSONObject("p");
 
-        public enum JR 
+        /// <summary>
+        /// WorldJoinResult of the v103 protocol (example/fix-critical=login ->
+        /// Protocol/Constants/WorldJoinResult.cs). The numbers matter: the client maps them back to
+        /// its own enum, so 2 means "too many players in world", not "unavailable".
+        /// </summary>
+        public enum JR : byte
         {
-            SUCCESS,
-            UNAVAILABLE = 2,
-            MAINTENANCE,
-            INVALID_NAME
+            SUCCESS = 0,
+            TOO_MANY_PLAYERS_IN_SERVER = 1,
+            TOO_MANY_PLAYERS_IN_WORLD = 2,
+            MAINTENANCE = 3,
+            INVALID_NAME = 4,
+            BANNED = 5,
+            ADMIN_LOCKED = 6,
+            WARNING = 7,
+            UNAVAILABLE = 8,
+            SERVER_TIMEOUT = 9,
+            WRONG_SERVER = 10
         }
         public struct PlayerData // pD
         {
