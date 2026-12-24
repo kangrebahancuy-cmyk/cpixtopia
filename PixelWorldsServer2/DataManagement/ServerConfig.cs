@@ -29,6 +29,18 @@ namespace PixelWorldsServer2.DataManagement
         public string DiscordToken = string.Empty;
         public int AutoSaveIntervalSeconds = 60;
         public int MaxQueuedEventsPerPlayer = 256;
+
+        /// <summary>
+        /// Minimum time between two "p" keep-alive packets for the same client. 0 disables the
+        /// server ping completely. The original server only pinged while it was already writing,
+        /// so a silent client was never flooded with one ping per tick.
+        /// </summary>
+        public int PingIntervalMs = DefaultPingIntervalMs;
+
+        /// <summary>Diagnostic switch (--login-replay): answer GPd with the captured reply in player.dat.</summary>
+        public bool ReplayLogonReply = false;
+
+        public const int DefaultPingIntervalMs = 1000;
         public int MaxPlayers = 200;
 
         public string SourcePath = "config.txt";
@@ -40,6 +52,7 @@ namespace PixelWorldsServer2.DataManagement
             sb.AppendLine($"\tGame version (VChk): {GameVersion}");
             sb.AppendLine($"\tMax players: {MaxPlayers}");
             sb.AppendLine($"\tAutosave interval: {AutoSaveIntervalSeconds}s");
+            sb.AppendLine($"\tPing interval: {(PingIntervalMs > 0 ? PingIntervalMs + "ms" : "disabled")}");
             sb.AppendLine($"\tBeta message: {EnableBetaMessage}");
             sb.AppendLine($"\tDiscord bot: {EnableDiscordBot}");
             return sb.ToString();

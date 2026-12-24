@@ -33,9 +33,66 @@ namespace PixelWorldsServer2.Tests
             tests.Add(new TestCase("integration/invalid commands do not crash the server", InvalidInputs));
             tests.Add(new TestCase("integration/GPd answers the v103 field set", PlayerDataFields));
             tests.Add(new TestCase("integration/token login without Cognito (reference v103 client)", TokenLoginFlow));
+            tests.Add(new TestCase("integration/pings are throttled to the configured interval", PingsAreThrottled));
+            tests.Add(new TestCase("integration/--no-ping sends no ping at all", PingsCanBeDisabled));
         }
 
         // ------------------------------------------------------------------ helpers
+
+        private static int CountPings(TestClient client, int windowMs)
+        {
+            int pings = 0;
+            long deadline = Environment.TickCount64 + windowMs;
+
+            while (Environment.TickCount64 < deadline)
+            {
+                if (client.WaitFor("p", 100) != null)
+                    pings++;
+            }
+
+            return pings;
+        }
+
+        /// <summary>
+        /// A silent client must not be flooded: the first port sent one "p" per 15 ms tick
+        /// (30-60 packets per second). With the default 1000 ms interval a 2.5 s window may
+        /// only contain a handful.
+        /// </summary>
+        private static void PingsAreThrottled()
+        {
+            using (ServerHarness harness = ServerHarness.Start())
+            {
+                Check.Equal(ServerConfig.DefaultPingIntervalMs, harness.Server.Config.PingIntervalMs,
+                    "the default ping interval has to be 1000 ms");
+
+                using (TestClient client = new TestClient(harness.Port))
+                {
+                    client.VersionCheck();
+                    Check.NotNull(client.Login(), "the login has to be answered");
+
+                    int pings = CountPings(client, 2500);
+
+                    Check.InRange(pings, 0, 6, "at most one ping per 1000 ms (2.5 s window)");
+                }
+            }
+        }
+
+        /// <summary>--no-ping (PingIntervalMs = 0) must keep the socket completely quiet.</summary>
+        private static void PingsCanBeDisabled()
+        {
+            using (ServerHarness harness = ServerHarness.Start())
+            {
+                harness.Server.Config.PingIntervalMs = 0;
+
+                using (TestClient client = new TestClient(harness.Port))
+                {
+                    client.VersionCheck();
+                    Check.NotNull(client.Login(), "the login has to be answered");
+
+                    Check.Equal(0, CountPings(client, 2000), "no ping may be sent when the interval is 0");
+                }
+            }
+        }
 
         private static TestClient LoginAndJoin(ServerHarness harness, string world = "TUTORIAL2")
         {

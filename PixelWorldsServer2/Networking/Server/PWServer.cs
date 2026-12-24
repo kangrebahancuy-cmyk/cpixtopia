@@ -751,14 +751,18 @@ namespace PixelWorldsServer2.Networking.Server
                         continue;
                     }
 
-                    if (client.needsPing())
+                    // Keep-alive: at most one "p" per config.PingIntervalMs (0 = never). The
+                    // first port sent one "p" every tick (15 ms) - 30 to 60 packets per second -
+                    // while the reference server only ever pinged a client that was being written
+                    // to. A flooding server is the last thing a client in its logon needs.
+                    if (config.PingIntervalMs > 0 && client.needsPing() && client.TryStartPing(config.PingIntervalMs))
                     {
                         client.pingMul++;
 
                         Player p = client.data == null ? null : ((Player.PlayerData)client.data).player;
 
-                        // Only a logged in player is pinged (same as the reference server). Before
-                        // the logon finishes the client must not receive anything it did not ask for.
+                        // Only a logged in player is pinged. Before the logon finishes the client
+                        // must not receive anything it did not ask for.
                         if (p != null)
                             p.SendPing();
                         else

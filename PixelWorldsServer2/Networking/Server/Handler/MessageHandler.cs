@@ -546,6 +546,23 @@ namespace PixelWorldsServer2.Networking.Server
             }
         }
 
+        /// <summary>The captured "m0" document of player.dat (a real GPd reply), or null.</summary>
+        private static BSONObject GetCapturedLogonReply()
+        {
+            lock (templateLock)
+            {
+                try
+                {
+                    return SimpleBSON.Load(GetPlayerDataTemplate())[MsgLabels.MessageIndex + "0"] as BSONObject;
+                }
+                catch (Exception ex)
+                {
+                    Util.LogWarning("Could not read the captured GPd reply from player.dat: " + ex.Message);
+                    return null;
+                }
+            }
+        }
+
         private static BSONObject ClonePlayerData(BSONObject source)
         {
             if (source == null)
@@ -775,6 +792,29 @@ namespace PixelWorldsServer2.Networking.Server
                 p.Save();
             }
 
+            if (pServer.Config != null && pServer.Config.ReplayLogonReply)
+            {
+                // Diagnostic mode (--login-replay): send back the exact GPd packet that was
+                // captured from a working server (player.dat) instead of a reply we build. If the
+                // client still refuses to leave its logon screen with this packet, the problem is
+                // not the content of our pD at all.
+                BSONObject captured = GetCapturedLogonReply();
+
+                if (captured != null)
+                {
+                    p.isInGame = true;
+                    p.isLoadingWorld = false;
+
+                    client.Send(captured);
+
+                    Util.LogWarning(
+                        $"--login-replay: answered GPd with the captured reply (U={(captured.TryGetValue(MsgLabels.UserID, out BSONValue cu) ? cu.stringValue : "?")}).");
+                    return;
+                }
+
+                Util.LogWarning("--login-replay: player.dat contains no captured GPd reply, building the reply instead.");
+            }
+
             BSONObject pd = ClonePlayerData(GetPlayerDataPrototype());
 
             pd[MsgLabels.PlayerData.ByteCoinAmount] = p.Data.Coins;
@@ -814,6 +854,9 @@ namespace PixelWorldsServer2.Networking.Server
             }
 
             client.Send(resp);
+
+            if (Util.Verbose)
+                DumpLogonReply(resp, pd);
 
             Util.Log($"Player '{p.Data.Name}' (ID {userID}) logged in from {ip}.");
 

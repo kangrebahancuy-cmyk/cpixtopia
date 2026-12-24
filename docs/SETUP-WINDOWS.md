@@ -263,6 +263,28 @@ Arti tiap kemungkinan:
 - **(1)-(4) semua muncul** dan client tetap gagal → balasan kita yang ditolak client. Dengan
   `--trace` server menulis dua file berisi BSON **persis** yang dikirim: `login-gpd.bin` (paket
   `GPd`) dan `login-pd.bin` (isi `pD`). Kirim keduanya untuk dianalisis.
+- **(1)-(4) muncul, lalu client mengirim `ST` dan langsung menutup koneksi**, berulang tiap
+  ±1 detik (gejala putaran 11) → client menerima `GPd` tetapi tidak mau lanjut ke lobby. Urutan
+  uji yang disarankan:
+  1. **Log client** (paling menentukan). Buka
+     `%USERPROFILE%\AppData\LocalLow\Kukouri\Pixel Worlds\Player.log`, ambil 60 baris terakhir
+     yang mengandung `Exception` / `NullReference` / `Critical`, dan kirim potongan itu. Pesan
+     "Critical login error" dibuat di client, jadi stack-trace-nya ada di file ini, bukan di server.
+  2. **Uji apakah isi `pD` kita yang salah** (tanpa perlu ubah kode): jalankan server dengan
+     balasan `GPd` yang direkam dari server asli (`player.dat`):
+
+     ```bat
+     scripts\run.bat --trace --login-replay
+     ```
+
+     Kalau client **tetap** gagal, masalahnya bukan isi `pD` kita. Kalau client **lanjut**,
+     isi `pD` buatan kita yang perlu diperbaiki — kirim `login-pd.bin`.
+  3. **Uji ping**: server tidak lagi mengirim `p` 30-60x/detik (default sekarang 1x/detik), dan
+     ping bisa dimatikan total:
+
+     ```bat
+     scripts\run.bat --trace --no-ping
+     ```
 - **Ada `[WARN] Unhandled message '<ID>'`** tepat sebelum error → client menunggu jawaban paket
   yang belum diimplementasikan; itulah yang harus ditambahkan.
 - **`{mc: 0}` (batch kosong) itu normal.** Client v103 memang mengirim BSON
@@ -449,6 +471,8 @@ command `save` lalu copy). Semua data player (gems, bytecoins, rank, inventory, 
 | Client menampilkan "update required"/"versi tidak didukung" | `gameversion` di `config.txt` tidak sama dengan versi client → set `103` (atau sesuai client), restart |
 | Client menampilkan **`Critical login error...`** | pesan dari client; penyebabnya harus ditentukan dari log server → jalankan `scripts\run.bat --trace` dan ikuti tabel di **bagian 8.1** |
 | Client stuck setelah login, tidak masuk lobby | client gagal di tahap Cognito (sisi client), atau client bukan v103 → pakai client yang sama dengan `example/Pixel-Worlds-Server-main` |
+| Log berhenti di `GPd answered ...` lalu client kirim `ST` dan disconnect tiap ±1 detik | client menolak balasan `GPd`. Lihat log client (`%USERPROFILE%\AppData\LocalLow\Kukouri\Pixel Worlds\Player.log`), lalu uji `scripts\run.bat --trace --login-replay` (pakai balasan rekaman dari `player.dat`) — lihat 8.1 |
+| Terlalu banyak baris `36B [p]` di log | build lama mengirim satu ping per tick (30-60/detik). Build sekarang: maksimal 1 ping/detik (`--ping-interval-ms`, atau `--no-ping`) |
 | `Could not open the SQLite database` | folder read-only / file DB terkunci antivirus atau OneDrive → pindahkan folder ke `C:\PWServer` di luar OneDrive |
 | `player.dat has no pD document` (warning) | `player.dat` tidak ada/rusak → pastikan file asli dari repo ada di folder `--root` |
 | World tidak bisa dibuka / kosong | folder `maps\` tidak bisa ditulis → cek izin folder; file rusak otomatis di-rename `.corrupt` dan world dibuat ulang |
@@ -535,6 +559,9 @@ tidak berubah pada migrasi .NET 10 ini.
 | Jalankan di port lain | `scripts\run.bat --port 10002` |
 | Jalankan dengan **trace paket** (diagnosis login) | `scripts\run.bat --trace` |
 | Jawab `VChk` dengan versi lain (uji cepat) | `scripts\run.bat --game-version 92` |
+| Uji balasan `GPd` rekaman dari server asli | `scripts\run.bat --trace --login-replay` |
+| Matikan keep-alive `p` dari server | `scripts\run.bat --no-ping` |
+| Atur interval keep-alive `p` (ms) | `scripts\run.bat --ping-interval-ms 2000` |
 | Fix `Critical login error...` (client PC) | `scripts\fix-client-login.bat` (lihat 8.2) |
 | Matikan fix registry otomatis | `scripts\run.bat --no-client-identity` |
 | Jalankan dari hasil build | `PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe --root C:\PWServer\cpixtopia` |

@@ -32,8 +32,8 @@ namespace PixelWorldsServer2
         /// is the single most common reason for "the fix did not change anything".
         /// </summary>
         private const string BuildFeatures =
-            "Build features: client-login-registry-fix, empty-batch-ok, no-pre-login-ping, --game-version, --trace, --no-client-identity";
-        private const string Version = "0.1.4";
+            "Build features: client-login-registry-fix, empty-batch-ok, no-pre-login-ping, ping-throttle, --game-version, --login-replay, --no-ping, --trace, --no-client-identity";
+        private const string Version = "0.1.5";
 
         private static int Main(string[] args)
         {
@@ -76,6 +76,18 @@ namespace PixelWorldsServer2
                 }
 
                 config.Port = port;
+
+                if (options.PingIntervalMs.HasValue)
+                {
+                    config.PingIntervalMs = options.PingIntervalMs.Value < 0 ? 0 : options.PingIntervalMs.Value;
+                    Util.Log($"Ping interval override: {(config.PingIntervalMs > 0 ? config.PingIntervalMs + "ms" : "disabled")} (command line).");
+                }
+
+                if (options.ReplayLogon)
+                {
+                    config.ReplayLogonReply = true;
+                    Util.LogWarning("--login-replay is ON: GPd is answered with the captured packet from player.dat. Diagnostic only.");
+                }
 
                 if (options.GameVersion.HasValue)
                 {
@@ -345,6 +357,9 @@ namespace PixelWorldsServer2
             Console.WriteLine("  --root <dir>     Directory that contains config.txt, items.txt, player.dat");
             Console.WriteLine("  --trace          Log every packet in and out (use this when a client misbehaves)");
             Console.WriteLine("  --game-version <n>  Protocol version answered to VChk (default: gameversion in config.txt)");
+            Console.WriteLine("  --ping-interval-ms <n>  Minimum time between two 'p' keep-alives per client (default 1000)");
+            Console.WriteLine("  --no-ping        Never send 'p' keep-alives (same as --ping-interval-ms 0)");
+            Console.WriteLine("  --login-replay   Diagnostic: answer GPd with the captured reply from player.dat");
             Console.WriteLine("  --no-client-identity");
             Console.WriteLine("                   Do not touch the Pixel Worlds client registry (see docs/SETUP-WINDOWS.md 8.2)");
             Console.WriteLine("  --help           Show this help");
@@ -362,6 +377,8 @@ namespace PixelWorldsServer2
             public bool Trace;
             public bool SkipClientIdentityFix;
             public int? GameVersion;
+            public int? PingIntervalMs;
+            public bool ReplayLogon;
 
             public static StartupOptions Parse(string[] args)
             {
@@ -413,6 +430,26 @@ namespace PixelWorldsServer2
 
                         case "--no-client-identity":
                             options.SkipClientIdentityFix = true;
+                            break;
+
+                        case "--ping-interval-ms":
+                            if (i + 1 < args.Length && int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int pingInterval))
+                            {
+                                options.PingIntervalMs = pingInterval;
+                                i++;
+                            }
+                            else
+                            {
+                                Util.LogWarning("--ping-interval-ms needs a numeric value, ignoring it.");
+                            }
+                            break;
+
+                        case "--no-ping":
+                            options.PingIntervalMs = 0;
+                            break;
+
+                        case "--login-replay":
+                            options.ReplayLogon = true;
                             break;
 
                         case "--game-version":

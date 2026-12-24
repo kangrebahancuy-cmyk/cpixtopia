@@ -224,9 +224,57 @@ Perbaikan putaran ini:
 3. Versi server dinaikkan ke **0.1.4** dan `SETUP-WINDOWS.md` §13 ditulis ulang: perintah pull tanpa
    komentar di belakangnya + cara memverifikasi build yang benar-benar jalan.
 
-Status: **FAIL → menunggu uji ulang** dengan build yang memuat: no-op batch kosong (`a02a402`),
-registry Cognito identity (`98eb00f`), tanpa ping ke client yang belum login (`48e016c`), dan
-`--game-version` (putaran ini).
+**Putaran 11 — hasil build baru (versi 0.1.4): logon sekarang BERHASIL di sisi server, client
+berhenti setelahnya.**
+
+Log yang dijalankan benar-benar build baru (`Build features: ...` muncul, `0.1.4`), dan untuk
+pertama kalinya urutan logon lengkap:
+
+```
+Version check from 127.0.0.1 (answered 103).
+GPd request from 127.0.0.1: 4 field(s), Tk=24 chars (hex), CoID=46 chars (not-hex).
+Created a new account 'Subject_4AN29J63' (ID 1).
+Player 'Subject_4AN29J63' (ID 1) logged in from 127.0.0.1.
+[TRACE] GPd answered: U=00000001, pD=3869 bytes/92 fields, UN=SUBJECT_4AN29J63.
+[TRACE] -> 127.0.0.1 4077B [GPd]
+```
+
+Kemudian (berulang tiap ±1 detik, pola yang sama di setiap percobaan):
+
+```
+[SERVER] [TRACE] -> 127.0.0.1 36B [p]   (x30 dalam 1 detik)
+[TRACE] <- 127.0.0.1 48B ... 53 54 ...        -> ID = "ST" (time sync)
+[TRACE] dispatch 'ST' from 127.0.0.1 (2 field(s))
+[TRACE] -> 127.0.0.1 62B [ST]
+Client disconnected: 127.0.0.1.
+```
+
+Artinya:
+
+| Fakta | Kesimpulan |
+| --- | --- |
+| `VChk` dijawab 103 dan client lanjut ke `GPd` | versi client = 103, `--game-version` tidak diperlukan |
+| `GPd` dijawab lengkap (4077 B, `pD` 92 field) | alur Cognito/token + registry fix bekerja |
+| setelah `GPd`, client hanya mengirim `ST` lalu menutup socket | client **menolak/menggagalkan** pemrosesan balasan `GPd`; ia tidak pernah meminta shop/world/lobby |
+| `p` keluar ±30/detik | port pertama meniru `Tick()` lama secara harfiah (satu ping per tick 15 ms) |
+
+Perbaikan putaran ini (versi **0.1.5**):
+
+1. **Ping dibatasi** — `PingIntervalMs` (default 1000 ms) + `--ping-interval-ms <n>` + `--no-ping`.
+   Log tidak lagi dipenuhi baris `36B [p]`, jadi blok log berikutnya bisa dibaca.
+2. **Log disconnect informatif** — alasan putus, lama koneksi, paket terakhir dari client, jumlah
+   ping: `Client disconnected: 127.0.0.1 (the client closed the connection; connected 2s, last
+   packet 'ST', 2 ping(s) sent).`
+3. **`--login-replay`** — jawab `GPd` dengan paket rekaman dari server asli (`player.dat`) untuk
+   memisahkan "isi `pD` kita salah" dari "client menolak karena hal lain".
+4. **Dump otomatis** — dengan `--trace`, `login-gpd.bin` dan `login-pd.bin` selalu ditulis (dulu
+   hanya fungsi yang tidak pernah dipanggil).
+5. Dua test baru: ping dibatasi sesuai interval, dan `--no-ping` benar-benar tidak mengirim ping.
+
+Status: **FAIL (tahap baru)**. Build & test: menunggu hasil build user pada `0.1.5`.
+Login sisi server: **PASS** (VChk + GPd + account + save). Masuk lobby/in-game: **FAIL** —
+client menutup koneksi tepat setelah `ST`; penyebab berikutnya harus ditentukan dari
+`Player.log` client dan/atau uji `--login-replay`. Dokumentasi **tidak** mengklaim in-game PASS.
 
 Selain itu putaran ini menambahkan diagnostik `--trace` (paket masuk/keluar, bentuk `Tk`/`CoID`,
 peringatan paket yang belum didukung, dump `login-gpd.bin`/`login-pd.bin`) dan prosedur diagnosis di

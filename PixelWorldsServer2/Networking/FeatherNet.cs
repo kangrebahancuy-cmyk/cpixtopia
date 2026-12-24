@@ -100,6 +100,21 @@ namespace FeatherNet
 
         public int pingMul = FeatherDefaults.PING_MULTIPLIER;
 
+        /// <summary>Timestamp (ms) of the last "p" packet this server sent to the client.</summary>
+        private long lastPingMs;
+
+        /// <summary>How many "p" packets were sent on this connection (reported on disconnect).</summary>
+        private int pingsSent;
+
+        /// <summary>Timestamp (ms) when the connection was accepted.</summary>
+        public readonly long ConnectedAtMs = FeatherUtil.GetTimeMs();
+
+        /// <summary>Id of the last packet that arrived from this client (diagnostics only).</summary>
+        public string lastPacketId = string.Empty;
+
+        /// <summary>Why the connection ended (filled in by the reader before closing).</summary>
+        public string closeReason = string.Empty;
+
         public FeatherClient(TcpClient client, FeatherServer server)
         {
             this.client = client;
@@ -172,6 +187,25 @@ namespace FeatherNet
         public bool areWeSending => !outgoingPackets.IsEmpty;
 
         public int PendingPacketCount => outgoingPackets.Count;
+
+        /// <summary>
+        /// Reserves the next "p" packet. Returns false while the previous one is still inside
+        /// the configured interval, so a silent client is never flooded: the original server only
+        /// pinged while it was already writing, the first port ticked one "p" every 15 ms.
+        /// </summary>
+        public bool TryStartPing(int intervalMs)
+        {
+            long now = FeatherUtil.GetTimeMs();
+
+            if (now - Interlocked.Read(ref lastPingMs) < intervalMs)
+                return false;
+
+            Interlocked.Exchange(ref lastPingMs, now);
+            Interlocked.Increment(ref pingsSent);
+            return true;
+        }
+
+        public int PingsSent => Volatile.Read(ref pingsSent);
 
         public bool needsPing()
         {
@@ -277,7 +311,13 @@ namespace FeatherNet
             if (Interlocked.Exchange(ref closed, 1) != 0)
                 return;
 
-            PixelWorldsServer2.Util.Log($"Client disconnected: {ipString}.");
+            long livedSeconds = (FeatherUtil.GetTimeMs() - ConnectedAtMs) / 1000;
+
+            string reason = string.IsNullOrEmpty(closeReason) ? "closed by the server" : closeReason;
+            string lastPacket = string.IsNullOrEmpty(lastPacketId) ? "none" : lastPacketId;
+
+            PixelWorldsServer2.Util.Log(
+                $"Client disconnected: {ipString} ({reason}; connected {livedSeconds}s, last packet '{lastPacket}', {PingsSent} ping(s) sent).");
 
             try
             {
@@ -321,12 +361,16 @@ namespace FeatherNet
                 while (!token.IsCancellationRequested)
                 {
                     if (!await ReadExactAsync(header, 4, token).ConfigureAwait(false))
+                    {
+                        closeReason = "the client closed the connection";
                         break;
+                    }
 
                     int frameLength = BitConverter.ToInt32(header, 0);
 
                     if (frameLength <= FeatherDefaults.MIN_TRANSACTION_SIZE || frameLength > FeatherDefaults.MAX_PACKET_SIZE)
                     {
+                        closeReason = $"invalid frame length ({frameLength} bytes)";
                         server?.ReportFault(this, $"invalid frame length ({frameLength} bytes) - closing connection");
                         break;
                     }
@@ -335,7 +379,10 @@ namespace FeatherNet
                     byte[] payload = new byte[payloadLength];
 
                     if (!await ReadExactAsync(payload, payloadLength, token).ConfigureAwait(false))
+                    {
+                        closeReason = "the client closed the connection in the middle of a packet";
                         break;
+                    }
 
                     Interlocked.Exchange(ref lastResponseMs, FeatherUtil.GetTimeMs());
 
@@ -370,6 +417,8 @@ namespace FeatherNet
                         continue;
                     }
 
+                    lastPacketId = DescribePacketId(packet);
+
                     server?.DeliverPacket(this, packet);
                 }
             }
@@ -392,6 +441,37 @@ namespace FeatherNet
             finally
             {
                 Close();
+            }
+        }
+
+        /// <summary>Best effort id of a received batch, e.g. "VChk" or "p,mP" (diagnostics only).</summary>
+        private static string DescribePacketId(BSONObject packet)
+        {
+            try
+            {
+                System.Text.StringBuilder ids = new System.Text.StringBuilder();
+
+                for (int i = 0; ; i++)
+                {
+                    if (!packet.TryGetValue("m" + i, out BSONValue value) || value == null)
+                        break;
+
+                    BSONObject inner = value as BSONObject;
+
+                    if (inner != null && inner.TryGetValue("ID", out BSONValue idValue) && idValue != null)
+                    {
+                        if (ids.Length > 0)
+                            ids.Append(',');
+
+                        ids.Append(idValue.stringValue);
+                    }
+                }
+
+                return ids.Length == 0 ? "mc=0 (heartbeat)" : ids.ToString();
+            }
+            catch (Exception)
+            {
+                return "?";
             }
         }
 
