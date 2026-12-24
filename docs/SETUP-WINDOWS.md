@@ -255,8 +255,9 @@ Arti tiap kemungkinan:
 
 - **Hanya (1) yang muncul** → paket client tidak sampai / ditolak. Cek juga baris
   `invalid frame length ... - closing connection` (framing rusak).
-- **(1)+(2) muncul, lalu `Critical login error...`** → client menolak jawaban version check, hampir
-  selalu karena **versi client ≠ `gameversion`** di `config.txt`. Samakan (mis. `103`) lalu restart.
+- **(1)+(2) muncul, lalu `Critical login error...` tanpa (3)** → client berhenti di sisinya sendiri:
+  paling sering karena **Cognito identity client kosong** (lihat **8.2**) atau versi client ≠
+  `gameversion` di `config.txt` (samakan, mis. `103`, lalu restart).
 - **(1)-(3) muncul, (4) tidak** → handler `GPd` kita melempar exception. Kirim blok log berisi
   `[ERROR] Failed to handle message 'GPd' ...` beserta stack-trace-nya.
 - **(1)-(4) semua muncul** dan client tetap gagal → balasan kita yang ditolak client. Dengan
@@ -292,6 +293,47 @@ Data yang perlu dikirim kalau masih gagal:
 4. versi client (mis. `1.0.x — 103`).
 
 Matikan lagi `--trace` setelah diagnosis selesai: log menjadi sangat panjang (satu baris per paket).
+
+### 8.2 Akar masalah paling sering: Cognito identity client kosong
+
+Kalau log menunjukkan **(1)** `Client connected` dan **(2)** `Version check ... answered 103`, tetapi
+**(3)** `GPd request` **tidak pernah muncul**, client berhenti di sisinya sendiri. Penyebab yang
+paling sering untuk client **PC (Steam/Windows) v103**:
+
+- client menyimpan **Cognito identity** di registry
+  `HKCU\Software\Kukouri\Pixel Worlds`,
+  value `CognitoIdentity:IdentityId:us-east-1:b9d5be2b-8fae-4bc6-8a4b-e35fab411d76_h774736173`
+  (REG_BINARY berisi UTF-8 identity + `NUL`);
+- kalau value itu **kosong**, client mencoba me-resolve identity pool di AWS yang sudah tidak ada →
+  login gagal **sebelum** mengirim `GPd` → layar `Critical login error...`.
+
+**Fix otomatis (Windows).** Saat start, server mengisi identity lokal
+`us-east-1:00000000-0000-0000-0000-000000000001` kalau value di atas kosong. Value yang sudah terisi
+**tidak pernah** ditimpa. Pesan yang muncul di console:
+
+```
+Client login fix: stored a local Cognito identity in 'CognitoIdentity:IdentityId:...' (HKCU\Software\Kukouri\Pixel Worlds).
+Client login fix: restart the Pixel Worlds client if it was already open, then log in again.
+```
+
+Setelah itu **tutup client sepenuhnya** (bukan minimize), buka lagi, lalu login.
+
+**Manual** (kalau server jalan di komputer lain, atau fix otomatis dimatikan):
+
+```bat
+scripts\fix-client-login.bat            REM hanya mengisi kalau masih kosong
+scripts\fix-client-login.bat /force     REM timpa value yang sudah ada
+reg query "HKCU\Software\Kukouri\Pixel Worlds" /v "CognitoIdentity:IdentityId:us-east-1:b9d5be2b-8fae-4bc6-8a4b-e35fab411d76_h774736173"
+```
+
+Matikan fix otomatis: `scripts\run.bat --no-client-identity`.
+
+Kalau setelah ini log **masih** berhenti di `Version check` tanpa `GPd request`: jalankan client
+sekali, tutup, lalu cek lagi value di atas — kalau client mengosongkannya lagi, jalankan
+`scripts\fix-client-login.bat /force` dan langsung buka client.
+
+Sumber fix ini: `example/fix-critical=login/PixelWorldsServer2/ClientLoginCompatibility.cs`
+(implementasi di repo ini: `PixelWorldsServer2/ClientLoginCompatibility.cs`).
 
 ---
 
@@ -441,6 +483,8 @@ tidak berubah pada migrasi .NET 10 ini.
 | Jalankan server | `scripts\run.bat` |
 | Jalankan di port lain | `scripts\run.bat --port 10002` |
 | Jalankan dengan **trace paket** (diagnosis login) | `scripts\run.bat --trace` |
+| Fix `Critical login error...` (client PC) | `scripts\fix-client-login.bat` (lihat 8.2) |
+| Matikan fix registry otomatis | `scripts\run.bat --no-client-identity` |
 | Jalankan dari hasil build | `PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe --root C:\PWServer\cpixtopia` |
 | Cek port | `netstat -ano | findstr :10001` |
 | Stop rapi | `Ctrl+C` atau `stop` di console |

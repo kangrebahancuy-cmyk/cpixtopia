@@ -89,6 +89,13 @@ namespace PixelWorldsServer2
 
                 Util.Log("ItemDB initialized!");
 
+                // "Critical login error..." of the v103 PC client: its cached Cognito identity is
+                // empty, so it fails before it ever sends GPd. Seeding a local identity fixes it.
+                if (options.SkipClientIdentityFix)
+                    Util.Log("Client login fix disabled (--no-client-identity).");
+                else
+                    ClientLoginCompatibility.EnsureLocalClientIdentity();
+
                 if (!Directory.Exists("maps"))
                     Directory.CreateDirectory("maps");
 
@@ -323,6 +330,8 @@ namespace PixelWorldsServer2
             Console.WriteLine("  --port <port>    Override the port from config.txt (default 10001)");
             Console.WriteLine("  --root <dir>     Directory that contains config.txt, items.txt, player.dat");
             Console.WriteLine("  --trace          Log every packet in and out (use this when a client misbehaves)");
+            Console.WriteLine("  --no-client-identity");
+            Console.WriteLine("                   Do not touch the Pixel Worlds client registry (see docs/SETUP-WINDOWS.md 8.2)");
             Console.WriteLine("  --help           Show this help");
             Console.WriteLine();
             Console.WriteLine("The server is controlled through the admin console (type 'help'):");
@@ -336,6 +345,7 @@ namespace PixelWorldsServer2
             public string RootDirectory;
             public bool ShowHelp;
             public bool Trace;
+            public bool SkipClientIdentityFix;
 
             public static StartupOptions Parse(string[] args)
             {
@@ -374,6 +384,10 @@ namespace PixelWorldsServer2
                         case "--verbose":
                         case "-t":
                             options.Trace = true;
+                            break;
+
+                        case "--no-client-identity":
+                            options.SkipClientIdentityFix = true;
                             break;
 
                         case "--root":

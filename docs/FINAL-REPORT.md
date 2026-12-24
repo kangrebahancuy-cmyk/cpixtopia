@@ -134,7 +134,23 @@ Perbaikan pada putaran ini:
    yang ditolak.
 4. `--trace` mencetak hex seluruh payload (bukan 96 byte pertama) untuk paket kecil.
 
-Status: **FAIL** sampai paket client yang sebenarnya bisa dibaca dari `rejected-packet.bin`.
+Putaran 7 — akar masalah "Critical login error..." (dari `example/fix-critical=login`, commit
+`f83d769` yang di-push user):
+
+**Penyebab:** client **PC v103** menyimpan Cognito identity di
+`HKCU\Software\Kukouri\Pixel Worlds` (value `CognitoIdentity:IdentityId:us-east-1:b9d5be2b-..._h774736173`,
+REG_BINARY = UTF-8 identity + `NUL`). Kalau value itu kosong, client mencoba me-resolve identity pool
+di AWS yang sudah tidak ada → login gagal **sebelum** mengirim `GPd` → layar `Critical login error...`.
+Itu cocok dengan log server: `Version check ... answered 103` muncul, `logged in` tidak pernah muncul.
+
+**Implementasi di repo ini:** `PixelWorldsServer2/ClientLoginCompatibility.cs` — saat start (Windows
+saja) mengisi identity lokal `us-east-1:00000000-0000-0000-0000-000000000001` **hanya kalau** value
+masih kosong; value yang sudah terisi tidak pernah ditimpa. Bisa dimatikan dengan
+`--no-client-identity`. Untuk mesin lain / manual: `scripts\fix-client-login.bat` (`/force` untuk
+menimpa). Prosedur lengkap: [`SETUP-WINDOWS.md`](SETUP-WINDOWS.md) §8.2.
+
+Status: **FAIL → menunggu uji ulang** dengan client yang sudah di-restart setelah fix ini; sesudah
+itu barulah kolom *In-game test* bisa berubah menjadi PASS.
 
 Selain itu putaran ini menambahkan diagnostik `--trace` (paket masuk/keluar, bentuk `Tk`/`CoID`,
 peringatan paket yang belum didukung, dump `login-gpd.bin`/`login-pd.bin`) dan prosedur diagnosis di

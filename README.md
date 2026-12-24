@@ -8,6 +8,11 @@ First ever Pixel Worlds Private Server (Can be validated by the date this repo w
 > Cognito maupun dengan token server (`LoginTokenUpdate`, gaya client di folder `example/`)
 > dua-duanya didukung. Panduan Windows: [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md).
 >
+> **Client PC & "Critical login error...":** client v103 PC berhenti sebelum mengirim `GPd` bila
+> Cognito identity di registry-nya kosong. Server mengisi identity lokal saat start (Windows, hanya
+> bila kosong) dan ada `scripts\fix-client-login.bat` untuk manual — lihat
+> [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md) §8.2.
+>
 > **Status migrasi (.NET 10 / client v103):** Release build **hijau (0 warning, 0 error)** dan
 > test suite **39/39 lulus** (Windows 10/11 + .NET 10 SDK). Yang belum: uji in-game dengan client
 > v103. Baca [`docs/FINAL-REPORT.md`](docs/FINAL-REPORT.md) untuk status per persyaratan
