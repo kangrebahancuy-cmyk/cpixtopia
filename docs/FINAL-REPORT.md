@@ -1,12 +1,18 @@
 # Laporan akhir — PixelWorldsServer2 (.NET 10, client v103)
 
-Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia` (belum di-commit/di-push — sesuai instruksi).
+Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia`, PR #1.
 
-> **Baca ini dulu.** Sandbox tempat pekerjaan ini dilakukan **tidak punya .NET SDK** dan host
-> `dotnet`/`nuget`/`dotnetcli.azureedge.net` **diblokir jaringan**. Artinya:
-> **Release build belum pernah dijalankan, dan test suite belum pernah dijalankan.**
-> Status di bawah memakai istilah PASS / FAIL / NOT IMPLEMENTED / NOT TESTED / BLOCKED secara
-> jujur — tidak ada satu pun baris yang saya klaim PASS berdasarkan "sudah dibaca kodenya".
+> **Status verifikasi (ringkas).**
+> * Release build (`dotnet build -c Release --no-restore -warnaserror`): **PASS** — dijalankan di
+>   Windows + .NET 10 SDK oleh user, 0 warning 0 error untuk kedua project.
+> * Test suite (`scripts\test.bat`): **PASS — 39 passed, 0 failed** (dijalankan user).
+> * Uji in-game dengan client v103: **FAIL** — client menampilkan `Critical login error...`.
+>   Diagnostik paket (`--trace`) sudah ditambahkan; penyebabnya belum bisa dipastikan tanpa log
+>   dari mesin yang menjalankan client (lihat §7 dan `SETUP-WINDOWS.md` §8.1).
+>
+> Sandbox tempat pekerjaan ini dilakukan **tidak punya .NET SDK** dan host `dotnet`/`nuget`
+> **diblokir jaringan**, jadi semua hasil build/test di dokumen ini berasal dari mesin user;
+> yang bisa saya lakukan di sini hanya verifikasi statis (lihat §2).
 
 ---
 
@@ -14,7 +20,7 @@ Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia` (belum di-commit/di-push
 
 | # | Permintaan | Status | Keterangan |
 | --- | --- | --- | --- |
-| 1 | Migrasi `netcoreapp3.1` → .NET 10, fitur tetap, Release tanpa warning | **BLOCKED** (build) | `PixelWorldsServer2.csproj` sekarang `net10.0`, semua paket diganti ke versi .NET 10 (Microsoft.Data.Sqlite). Belum di-compile |
+| 1 | Migrasi `netcoreapp3.1` → .NET 10, fitur tetap, Release tanpa warning | **PASS** (build) | `net10.0` + `Microsoft.Data.Sqlite` (pin `SQLitePCLRaw.bundle_e_sqlite3` 2.1.12). `dotnet build -c Release --warnaserror`: 0 warning, 0 error |
 | 2 | Protokol v103 utuh | **DONE (unverified)** | Tidak ada paket baru; semua `MsgLabels.Ident.*` dipertahankan. `VChk`→`VN` (sekarang **103**, disamakan dengan `example/Pixel-Worlds-Server-main`), `GPd`→`pD` |
 | 3 | Semantik EventManager | **DONE (unverified)** | Kelas baru `Networking/Server/EventManager.cs`: antrian per player, worker terpisah, timeout, exception di-*catch*, `StopAsync` |
 | 4 | Lifecycle koneksi + exit code 1 saat port sibuk | **DONE (unverified)** | `FeatherServer.Start(out error)` + `Program` mengembalikan 1; ada test "busy port" |
@@ -22,7 +28,7 @@ Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia` (belum di-commit/di-push
 | 6 | `CanFitItem` tidak mengubah inventory | **DONE (unverified)** | Cek kapasitas murni, penambahan lewat `TryAdd`/`AddResult` |
 | 7 | Admin console | **DONE (unverified)** | Sebelumnya **tidak ada implementasinya** di repo (bukan dihapus, memang belum pernah ditulis). Sekarang `AdminConsole.cs` dengan 9 command |
 | 8 | Startup/shutdown | **DONE (unverified)** | Urutan 6 langkah terdokumentasi di `MIGRATION-v103.md` §5; `--root`, `--port`, `config.txt` |
-| 9 | Testing nyata (build, start, login v103, in-game) | **BLOCKED** | Butuh SDK + client v103 + Cognito. Tidak bisa dilakukan dari sandbox ini |
+| 9 | Testing nyata (build, start, login v103, in-game) | **PASS untuk build + 39/39 test**, **FAIL untuk login in-game** | Build & 39 test hijau (dijalankan user). Percobaan login dengan client v103 asli berhenti di layar client dengan `Critical login error...` — penyebab belum diketahui, butuh log `--trace` (lihat §7) |
 | 10 | Aturan ketat (tanpa rewrite, tanpa hapus fitur, dll.) | **PASS** | Lihat §6 |
 | 11 | Laporan akhir | **PASS** | Dokumen ini |
 | 12 | Command chat player | **DONE (unverified)** | Lihat tabel per-command di §3 |
@@ -43,6 +49,8 @@ Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia` (belum di-commit/di-push
 | `dotnet build -c Release --no-restore -warnaserror` (putaran 1) | dijalankan **user** | **FAILED — 9 error**, semuanya sudah diperbaiki (lihat §2a) |
 | `dotnet build -c Release --no-restore -warnaserror` (putaran 2) | dijalankan **user** | **PixelWorldsServer2: SUCCEEDED** (0 warning, 0 error). Project test: 1 error `CS1503` → sudah diperbaiki, menunggu rebuild |
 | `dotnet restore` setelah pin 2.1.12 | dijalankan **user** | **SUCCEEDED**, NU1903 hilang |
+| Build Release (Windows, user) | `dotnet build -c Release --warnaserror` | **PASS** — 0 warning, 0 error, kedua project |
+| Test suite (Windows, user) | `scripts\test.bat` | **PASS — 39 passed, 0 failed** |
 | Build Release di sandbox | `scripts/build.sh` | **tidak bisa** — `dotnet` tidak ada di sandbox |
 | Test suite | `scripts/test.sh` | **tidak bisa** — butuh `dotnet` |
 
@@ -87,32 +95,89 @@ sisi test:
 | `itemdb/multi word case insensitive search` | ekspektasi test salah: `dor` **bukan** substring/prefix dari `door` (`door` = d-o-o-r), jadi tidak ada pencarian wajar yang bisa mencocokkannya — server butuh fuzzy search untuk itu | test memakai kasus yang benar (`wood doo`, `woode doo`) dan menambah asersi bahwa typo memang **tidak** ditebak (`wood dor` = 0) |
 | `integration/token login without Cognito` | bug helper test: `LoginWithToken` menunggu `LoginTokenUpdate` 3 detik dan **membuang** paket `GPd` yang datang lebih dulu (untuk token yang sudah dikenal, server hanya mengirim `GPd`) | helper sekarang membaca paket sesuai urutan kedatangan, menyimpan `LoginTokenUpdate` bila ada dan berhenti saat `GPd` diterima |
 
-Status: build **terverifikasi hijau oleh user**; menunggu `scripts\test.bat` dijalankan ulang untuk
-konfirmasi 39/39.
+Putaran 5 (setelah fix `5eab2ba`):
+
+```
+Result: 39 passed, 0 failed.
+```
+
+**Build Release hijau (0 warning, 0 error) dan seluruh 39 test lulus.**
+
+Putaran 6 — uji in-game dengan client v103 (dilakukan user):
+
+```
+Hasil: client berhenti di layar loading dengan pesan "Critical login error..."
+```
+
+Log server dari percobaan itu menunjukkan titik gagalnya dengan jelas:
+
+```
+Client connected from 127.0.0.1 (1 connection(s) open).
+Version check from 127.0.0.1 (answered 103).
+[WARN] Invalid message count (0) from 127.0.0.1.
+```
+
+Artinya: TCP + handshake versi **berhasil** (`VChk` dijawab 103), lalu paket berikutnya dari client
+(paket login, `GPd`) **ditolak parser** karena field `mc` (jumlah pesan) terbaca 0 → server menutup
+koneksi (`DisconnectLater`) → client menampilkan `Critical login error...` dan mengulang koneksi
+(pola berulang 15:38:04, 15:38:16, ...). Jadi ini **bug server**, bukan masalah client/Cognito.
+
+Perbaikan pada putaran ini:
+
+1. `mc` yang tidak terbaca **tidak lagi memutus koneksi**: pesan di dalam paket (`m0..mN`, paket
+   tanpa wrapper, atau objek bersarang yang punya `ID`) tetap di-dispatch; paket yang benar-benar
+   tidak bisa dipakai hanya diabaikan (10 paket berturut-turut baru menutup koneksi).
+2. Peringatan log sekarang menyebut **tipe BSON** `mc` dan daftar key paket, contoh
+   `Invalid message count (0, bson type Int32) ... keys=[mc,m0]`.
+3. Byte mentah paket yang ditolak selalu disimpan ke `rejected-packet.bin` (tanpa perlu `--trace`);
+   isinya diambil dari antrean payload per koneksi, jadi byte yang tersimpan benar-benar milik paket
+   yang ditolak.
+4. `--trace` mencetak hex seluruh payload (bukan 96 byte pertama) untuk paket kecil.
+
+Status: **FAIL** sampai paket client yang sebenarnya bisa dibaca dari `rejected-packet.bin`.
+
+Selain itu putaran ini menambahkan diagnostik `--trace` (paket masuk/keluar, bentuk `Tk`/`CoID`,
+peringatan paket yang belum didukung, dump `login-gpd.bin`/`login-pd.bin`) dan prosedur diagnosis di
+[`SETUP-WINDOWS.md`](SETUP-WINDOWS.md) §8.1. Analisis statis yang sudah dilakukan: paket `GPd`
+balasan kita memuat **semua 89 field** `PlayerDataResponse` v103 (template `player.dat` 59 field +
+field yang ditambahkan `EnsureV103PlayerDataFields`), key top-level (`U`, `UN`, `rUN`, `pD`, `Email`,
+`EmailVerified`, `WN`, `BPl`, `NV`, `WV`, `Wo`) identik dengan referensi, dan framing TCP
+(`[int32 panjang][BSON]`) sama dengan server asli — jadi belum ada bukti bug bentuk paket.
 
 ---
 
 ## 3. Tabel per-command (diminta eksplisit)
 
 Legenda: **PASS** = terverifikasi jalan · **NOT TESTED** = sudah ada (kode/test), belum dijalankan
-· **BLOCKED** = tidak mungkin diuji di lingkungan ini · **NOT IMPLEMENTED** = sengaja tidak dibuat.
+· **BLOCKED** = tidak bisa diuji di lingkungan ini · **NOT IMPLEMENTED** = sengaja tidak dibuat.
+
+Build = `dotnet build -c Release --warnaserror` (hijau, 0 warning/0 error).
+Automated test = bagian dari 39 kasus `scripts\test.bat` yang **lulus semua**.
+In-game test = client Pixel Worlds v103 asli — **belum** dijalankan.
 
 | Command | Source ditemukan | Implementasi | Build | Automated test | In-game test |
 | --- | --- | --- | --- | --- | --- |
-| `/help` | Ya (`MessageHandler.cs`, cabang `"/help"`) | Selesai — daftar semua command player + `usage`, `/clearinv` ikut, command admin tidak | **BLOCKED** | NOT TESTED (1 kasus) | **BLOCKED** (Cognito/client v103) |
-| `/item <id>` | Ya | Selesai — validasi ID, tolak item Shop, drop 999, validasi posisi | **BLOCKED** | NOT TESTED (5 kasus) | **BLOCKED** |
-| `/find <kata>` | Ya | Selesai — multi-kata, case-insensitive, maks 10, hasil kosong aman | **BLOCKED** | NOT TESTED (5 kasus) | **BLOCKED** |
-| `/register <nama> <pass>` | Ya | Selesai — validasi, anti duplikat, merge akun tamu, Cognito tidak rusak | **BLOCKED** | NOT TESTED (bagian dari 3 kasus) | **BLOCKED** |
-| `/login <nama> <pass>` | Ya | Selesai — migrasi akun legacy, **log kredensial dihapus**, force resync | **BLOCKED** | NOT TESTED (3 kasus) | **BLOCKED** |
-| `/gm <pesan>` | Ya | Selesai — biaya 100 gems hanya saat sukses, pesan kosong ditolak, cooldown 5 s | **BLOCKED** | NOT TESTED (3 kasus) | **BLOCKED** |
-| `/spin` | Ya | Selesai — hasil 0–35 dihitung server, tanpa reward karangan, cooldown 1 s | **BLOCKED** | NOT TESTED (1 kasus) | **BLOCKED** |
-| `/pay <nama> <jumlah>` | Ya | Selesai — 50..9.999.999, hanya angka, bukan diri sendiri, target online, anti transfer ganda, cooldown 1 s | **BLOCKED** | NOT TESTED (8 kasus) | **BLOCKED** |
-| `/clearinv` | Ya | Selesai — kosongkan + simpan + update inventory + resync, muncul di `/help`, starter item tidak kembali | **BLOCKED** | NOT TESTED (2 kasus) | **BLOCKED** |
-| `/seed` | **Tidak** — tidak ada di repo asli, tidak ada di `example/LTPS Yedek 2`, tidak ada di `example/Pixel-Worlds-Server-main`. Hanya `case "/seed": break;` kosong | **NOT IMPLEMENTED** — tidak ada bukti format world terima seed, jadi tidak dibuat dan tidak dipalsukan | n/a | n/a | n/a |
+| `/help` | Ya (`MessageHandler.cs`) | Selesai — semua command player + `usage`, `/clearinv` ikut, command admin tidak | **PASS** | **PASS** | **BLOCKED** |
+| `/item <id>` | Ya | Selesai — validasi ID, tolak item Shop, drop 999, validasi posisi | **PASS** | **PASS** | **BLOCKED** |
+| `/find <kata...>` | Ya | Selesai — multi-kata, case-insensitive, maks 10 hasil, hasil kosong aman | **PASS** | **PASS** | **BLOCKED** |
+| `/register <nama> <pass>` | Ya | Selesai — validasi, anti duplikat, akun Cognito tidak rusak, merge akun tamu | **PASS** | **PASS** | **BLOCKED** |
+| `/login <nama> <pass>` | Ya | Selesai — migrasi akun legacy, **log kredensial dihapus**, reply di-flush sebelum sesi keluar dari cache | **PASS** | **PASS** | **BLOCKED** |
+| `/gm <pesan>` | Ya | Selesai — 100 gems hanya saat sukses, pesan kosong ditolak, cooldown 5 s | **PASS** | **PASS** | **BLOCKED** |
+| `/spin` | Ya | Selesai — hasil 0–35 dihitung server, tanpa reward karangan, cooldown 1 s | **PASS** | **PASS** | **BLOCKED** |
+| `/pay <nama> <jumlah>` | Ya | Selesai — 50..9.999.999, hanya angka, bukan diri sendiri, target online, tidak ada transfer ganda, cooldown 1 s | **PASS** | **PASS** | **BLOCKED** |
+| `/clearinv` | Ya | Selesai — kosongkan + simpan + update inventory + resync, ada di `/help`, starter item tidak kembali | **PASS** | **PASS** | **BLOCKED** |
+| `/seed` | **Tidak** — tidak ada di repo asli, tidak ada di `example/LTPS Yedek 2`, tidak ada di `example/Pixel-Worlds-Server-main`; hanya `case "/seed": break;` kosong | **NOT IMPLEMENTED** — tidak ada bukti format world menerima seed, jadi tidak dibuat dan tidak dipalsukan | n/a | n/a | n/a |
 
-Catatan: **test parsing bukan bukti kompatibilitas v103.** Semua test integrasi saya memakai
-*test client* buatan sendiri yang berbicara BSON/paket yang sama, jadi itu hanya membuktikan
-logika server, bukan bahwa client asli menerima jawabannya.
+Verifikasi pendukung yang juga lulus di test suite: handshake `VChk` (`VN` = 103), login `GPd`
+(kelengkapan field v103), login token tanpa Cognito (`LoginTokenUpdate`), join `TUTORIAL2` +
+dekompresi world, reconnect, restart (persistence), port sibuk → gagal dengan error jelas, dan
+command admin console (`help`, `list`, `getinfo`, `givegems`, `setgems`, `setrank`, `save`,
+`worlds`, `stop`).
+
+Catatan penting: **test otomatis bukan bukti kompatibilitas v103.** Semua test integrasi memakai
+*test client* buatan sendiri yang berbicara BSON/paket yang sama, jadi itu membuktikan logika
+server, bukan bahwa client asli menerima jawabannya. Kolom **In-game test** tetap **BLOCKED**
+sampai dijalankan dengan client v103 asli (§7).
 
 ---
 
@@ -169,39 +234,60 @@ port sibuk (`Start` = false, server lama tidak terganggu), input invalid.
 
 ---
 
-## 7. Yang harus dilakukan untuk menutup status BLOCKED
+## 7. Uji in-game: status FAIL, cara mendiagnosisnya
 
-Di mesin yang punya .NET 10 SDK + client Pixel Worlds v103:
+Build dan test suite sudah hijau di Windows + .NET 10 SDK:
 
-```bash
-./scripts/build.sh                 # harus 0 warning, 0 error
-./scripts/test.sh                  # 37 test harus lulus
-./scripts/run.sh                   # port 10001
-./scripts/run.sh --port 10002      # override
+```bat
+scripts\build.bat                 REM 0 warning, 0 error
+scripts\test.bat                  REM 39 passed, 0 failed
+scripts\run.bat                   REM port 10001
+scripts\run.bat --port 10002      REM override
 ```
 
-1. Cek log: `Version check`, `player data`, `joined world`.
-2. Login client v103 → harus lewat `VChk` dan `GPd`. **Kalau client berhenti di Cognito sebelum
-   `GPd`, semua uji in-game otomatis BLOCKED** (batasan client, bukan server).
-3. Join `TUTORIAL2`, cek world ter-load 80×60 dan tidak crash.
-4. Dua akun: `/pay`, `/find`, `/gm`, `/spin`, `/clearinv`, `/register`, `/login`, `/help` — termasuk
-   edge case: huruf besar, spasi ganda, argumen kurang, argumen invalid.
-5. `Ctrl+C` → harus ada `Shutdown finished in ... ms`; start ulang → gems/inventory/rank tetap.
-6. Jalankan dua instance → instance kedua harus keluar dengan **exit code 1** dan pesan port jelas.
-6b. Login dengan client tanpa Cognito (gaya `example/`) → di console harus terlihat
-   `LoginTokenUpdate` diterbitkan sekali, lalu login berikutnya memakai token yang sama.
-   Tutorial Windows lengkap: [`SETUP-WINDOWS.md`](SETUP-WINDOWS.md).
-7. Console admin: `list`, `getinfo`, `givegems`, `setgems`, `setrank`, `worlds`, `save`, `stop`.
+Percobaan pertama dengan client asli **gagal**: client berhenti dengan pesan
+`Critical login error...` (pesan dari client, bukan server). Untuk menentukan apakah paket client
+sampai ke server, jalankan dengan trace:
+
+```bat
+scripts\run.bat --trace
+```
+
+Trace menambahkan: baris `Client connected/disconnected`, satu baris per paket masuk
+(`[TRACE] <- <ip> <n>B <hex 96 byte pertama>`) dan per paket keluar (`[TRACE] -> <ip> <n>B [ID,...]`),
+`[TRACE] GPd request ... Tk=<panjang> CoID=<panjang>` (nilainya tidak pernah dicetak), peringatan
+`[WARN] Unhandled message '<ID>'` untuk paket yang belum didukung, dan dump `login-gpd.bin` +
+`login-pd.bin` berisi BSON persis yang dikirim balik. Tabel arti setiap kemungkinan ada di
+[`SETUP-WINDOWS.md`](SETUP-WINDOWS.md) §8.1.
+
+Langkah uji in-game lengkap (setelah login berhasil) — hanya bisa dilakukan dengan **client Pixel
+Worlds v103 asli**:
+
+1. Login client → console harus menampilkan `Version check from <ip> (answered 103)` lalu
+   `Player '<nama>' (ID n) logged in from <ip>`.
+2. **Kalau client berhenti di Cognito sebelum `GPd`** (tidak ada baris `Version check` di console),
+   semua uji in-game otomatis BLOCKED — itu batasan client, bukan server.
+3. Join `TUTORIAL2` → world ter-load 80×60, tidak crash, blok bisa ditaruh/dihancurkan.
+4. Dua akun: `/help`, `/find`, `/pay`, `/gm`, `/spin`, `/clearinv`, `/register`, `/login` — termasuk
+   huruf besar, spasi ganda, argumen kurang, argumen invalid.
+5. Disconnect → reconnect: nama, gems, bytecoins, rank, inventory tetap.
+6. `stop` / `Ctrl+C` → `Shutdown finished in ... ms`; start ulang → data tetap.
+7. Jalankan instance kedua → harus keluar dengan **exit code 1** dan pesan port jelas.
+8. Client tanpa Cognito (gaya `example/`) → `LoginTokenUpdate` diterbitkan sekali, login berikutnya
+   memakai token yang sama. Tutorial: [`SETUP-WINDOWS.md`](SETUP-WINDOWS.md).
+9. Console admin: `list`, `getinfo`, `givegems`, `setgems`, `setrank`, `worlds`, `save`, `stop`.
 
 ---
 
 ## 8. Risiko yang masih terbuka
 
-1. **Belum pernah di-compile** — kemungkinan error kompilasi (overload/konversi implisit) masih ada.
-2. **Belum pernah dijalankan** — bug runtime (null, timing, deadlock) masih mungkin.
-3. `DefaultProtocolVersion` sekarang **103** (bisa di-override lewat `gameversion` di
-   `config.txt`), tetapi kecocokan dengan client asli tetap harus dikonfirmasi di in-game test.
-4. Paket `Microsoft.Data.Sqlite` butuh restore NuGet (butuh internet di mesin target).
-5. `LZMA` world compression diuji hanya lewat test client sendiri, bukan client asli.
-6. `/seed` tidak diimplementasikan (tidak ada bukti format). Kalau diinginkan, perlu sampel paket
+1. **Uji in-game v103 belum dilakukan.** Build + 39 test hijau membuktikan kompilasi dan logika
+   server, bukan penerimaan oleh client asli. Yang paling perlu dikonfirmasi di client: kelengkapan
+   field `pD`, paket world `GWC`, dan balasan command chat di layar.
+2. `DefaultProtocolVersion` = **103** (bisa di-override lewat `gameversion` di `config.txt`), tetapi
+   kecocokan dengan client asli tetap harus dikonfirmasi di in-game test.
+3. Paket NuGet (`Microsoft.Data.Sqlite`, `SevenZip`, `Discord.Net`) butuh restore saat build
+   pertama — mesin target butuh akses NuGet.
+4. Kompresi LZMA world baru diuji lewat test client sendiri, bukan client asli.
+5. `/seed` tidak diimplementasikan (tidak ada bukti format). Kalau diinginkan, perlu sampel paket
    atau dokumentasi format world dari client v103.

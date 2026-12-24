@@ -75,6 +75,23 @@ namespace FeatherNet
         /// <summary>Link to the owner (PWServer).</summary>
         public object link = null;
 
+        /// <summary>Raw payload of the last frame that arrived from this client.</summary>
+        public byte[] lastPayload = null;
+
+        /// <summary>
+        /// Raw payloads in arrival order. Packets are processed in order per client, so the
+        /// handler can take the exact bytes that belong to the packet it is working on (used to
+        /// dump a rejected packet). Bounded, so a client cannot grow it without limit.
+        /// </summary>
+        public readonly ConcurrentQueue<byte[]> payloadHistory = new ConcurrentQueue<byte[]>();
+
+        /// <summary>
+        /// Number of consecutive packets from this client that could not be dispatched. Ten of
+        /// them close the connection; a single odd packet (for example a heartbeat whose message
+        /// counter is null) must never kill a logon in progress.
+        /// </summary>
+        public int badPackets = 0;
+
         public int pingMul = FeatherDefaults.PING_MULTIPLIER;
 
         public FeatherClient(TcpClient client, FeatherServer server)
@@ -115,6 +132,8 @@ namespace FeatherNet
 
             readTask = Task.Run(() => ReadLoopAsync(cts.Token));
             writeTask = Task.Run(() => WriteLoopAsync(cts.Token));
+
+            PixelWorldsServer2.Util.Log($"Client connected: {ipString}.");
         }
 
         public TcpClient GetClient() => client;
@@ -252,6 +271,8 @@ namespace FeatherNet
             if (Interlocked.Exchange(ref closed, 1) != 0)
                 return;
 
+            PixelWorldsServer2.Util.Log($"Client disconnected: {ipString}.");
+
             try
             {
                 cts.Cancel();
@@ -311,6 +332,19 @@ namespace FeatherNet
                         break;
 
                     Interlocked.Exchange(ref lastResponseMs, FeatherUtil.GetTimeMs());
+
+                    lastPayload = payload;
+                    payloadHistory.Enqueue(payload);
+
+                    while (payloadHistory.Count > 32 && payloadHistory.TryDequeue(out _))
+                    {
+                    }
+
+                    if (PixelWorldsServer2.Util.Verbose)
+                    {
+                        PixelWorldsServer2.Util.Trace(
+                            $"<- {ipString} {frameLength}B {PixelWorldsServer2.Util.HexDump(payload, 4096)}");
+                    }
 
                     BSONObject packet;
 
@@ -441,6 +475,21 @@ namespace FeatherNet
 
                 Array.Copy(BitConverter.GetBytes(frameLength), frame, 4);
                 Buffer.BlockCopy(payload, 0, frame, 4, payload.Length);
+
+                if (PixelWorldsServer2.Util.Verbose)
+                {
+                    System.Text.StringBuilder ids = new System.Text.StringBuilder();
+
+                    for (int i = 0; i < batch.Count; i++)
+                    {
+                        if (i > 0)
+                            ids.Append(',');
+
+                        ids.Append(BsonHelperGetId(batch[i]));
+                    }
+
+                    PixelWorldsServer2.Util.Trace($"-> {ipString} {frameLength}B [{ids}]");
+                }
 
                 await stream.WriteAsync(frame, 0, frame.Length, token).ConfigureAwait(false);
                 await stream.FlushAsync(token).ConfigureAwait(false);

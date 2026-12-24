@@ -55,10 +55,20 @@ namespace PixelWorldsServer2.Networking.Server
             if (client == null || bObj == null)
                 return;
 
+            // The exact bytes of this packet (packets are dispatched in arrival order per client).
+            client.payloadHistory.TryDequeue(out byte[] rawPayload);
+
             if (!bObj.ContainsKey(MsgLabels.MessageCount))
             {
-                Util.LogWarning($"Invalid BSON packet (no '{MsgLabels.MessageCount}') from {client.GetIPString()}.");
-                client.DisconnectLater();
+                Util.LogWarning($"Invalid BSON packet (no '{MsgLabels.MessageCount}') from {client.GetIPString()}: " +
+                                $"keys=[{string.Join(",", bObj.Keys)}].");
+
+                DumpRejectedPacket(client, rawPayload);
+
+                if (TryDispatchWithoutCounter(client, bObj))
+                    return;
+
+                IgnoreUnusablePacket(client);
                 return;
             }
 
@@ -66,8 +76,22 @@ namespace PixelWorldsServer2.Networking.Server
 
             if (messageCount <= 0 || messageCount > MaxMessagesPerPacket)
             {
-                Util.LogWarning($"Invalid message count ({messageCount}) from {client.GetIPString()}.");
-                client.DisconnectLater();
+                BsonHelper.TryGet(bObj, MsgLabels.MessageCount, out BSONValue counter);
+
+                Util.LogWarning($"Invalid message count ({messageCount}, bson type {counter?.valueType}) from " +
+                                $"{client.GetIPString()}: keys=[{string.Join(",", bObj.Keys)}].");
+
+                // A v103 client whose counter cannot be read used to be disconnected right here,
+                // which the client shows as "Critical login error...". The messages themselves
+                // are usually still in the packet, so dispatch them instead of dropping the
+                // session. Nothing is accepted that would not be accepted with a valid counter:
+                // the same dispatch, the same ID whitelist.
+                DumpRejectedPacket(client, rawPayload);
+
+                if (messageCount <= 0 && TryDispatchWithoutCounter(client, bObj))
+                    return;
+
+                IgnoreUnusablePacket(client);
                 return;
             }
 
@@ -101,13 +125,139 @@ namespace PixelWorldsServer2.Networking.Server
                     Util.LogError($"Failed to handle message '{mID}' from {client.GetIPString()}: {ex.GetType().Name}: {ex.Message}");
                 }
             }
+
+            client.badPackets = 0;
+        }
+
+        /// <summary>
+        /// A single packet that cannot be dispatched is ignored (the client may simply have sent a
+        /// keep-alive with a null counter); ten in a row close the connection so a broken client
+        /// cannot sit in the cache forever.
+        /// </summary>
+        private static void IgnoreUnusablePacket(FeatherClient client)
+        {
+            client.badPackets++;
+
+            if (client.badPackets >= 10)
+            {
+                Util.LogWarning($"{client.badPackets} unusable packets in a row from {client.GetIPString()}, closing the connection.");
+                client.DisconnectLater();
+                return;
+            }
+
+            Util.LogWarning($"Ignoring unusable packet from {client.GetIPString()} ({client.badPackets}/10 before the connection is closed).");
+        }
+
+        /// <summary>
+        /// Stores the exact bytes of a packet that could not be processed (always, not only with
+        /// --trace): a rejected login packet is otherwise impossible to diagnose remotely.
+        /// </summary>
+        private static void DumpRejectedPacket(FeatherClient client, byte[] payload)
+        {
+            try
+            {
+                if (payload == null || payload.Length == 0)
+                    payload = client.lastPayload;
+
+                if (payload == null || payload.Length == 0)
+                    return;
+
+                string file = "rejected-packet.bin";
+
+                File.WriteAllBytes(file, payload);
+
+                Util.LogWarning($"Rejected packet ({payload.Length} bytes) from {client.GetIPString()} written to {file}: " +
+                                Util.HexDump(payload, 256));
+            }
+            catch (Exception ex)
+            {
+                Util.LogWarning("Could not write the rejected packet: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Dispatches the message objects of a packet whose "mc" counter is missing/unreadable
+        /// ("m0".."mN"), or the packet itself when it is a single, unwrapped message.
+        /// Returns false when the packet contains nothing that can be dispatched.
+        /// </summary>
+        private bool TryDispatchWithoutCounter(FeatherClient client, BSONObject bObj)
+        {
+            int dispatched = 0;
+
+            for (int i = 0; i < MaxMessagesPerPacket; i++)
+            {
+                BSONObject mObj = BsonHelper.GetObject(bObj, $"m{i}");
+
+                if (mObj == null)
+                    break;
+
+                if (DispatchSingle(client, mObj, $"m{i} (no usable counter)"))
+                    dispatched++;
+            }
+
+            if (dispatched == 0 && BsonHelper.GetString(bObj, MsgLabels.MessageID, string.Empty).Length > 0)
+            {
+                if (DispatchSingle(client, bObj, "unwrapped message"))
+                    dispatched++;
+            }
+
+            if (dispatched == 0)
+            {
+                // Last resort: dispatch every embedded object that carries an "ID". The counter is
+                // only a loop bound, the message IDs are what drives the protocol, and Dispatch
+                // ignores everything it does not know.
+                foreach (BSONValue value in bObj.Values)
+                {
+                    if (value == null || value.valueType != BSONValue.ValueType.Object)
+                        continue;
+
+                    BSONObject candidate = value as BSONObject;
+
+                    if (candidate == null || BsonHelper.GetString(candidate, MsgLabels.MessageID, string.Empty).Length == 0)
+                        continue;
+
+                    if (DispatchSingle(client, candidate, "embedded message"))
+                        dispatched++;
+                }
+            }
+
+            if (dispatched == 0)
+            {
+                Util.LogWarning($"Packet from {client.GetIPString()} carried no usable message; closing the connection.");
+                return false;
+            }
+
+            Util.LogWarning($"Recovered {dispatched} message(s) from a packet of {client.GetIPString()} without a usable message counter.");
+            return true;
+        }
+
+        private bool DispatchSingle(FeatherClient client, BSONObject mObj, string where)
+        {
+            string mID = BsonHelper.GetString(mObj, MsgLabels.MessageID, string.Empty);
+
+            if (mID.Length == 0)
+            {
+                Util.LogWarning($"Message {where} has no ID (from {client.GetIPString()}).");
+                return false;
+            }
+
+            Player p = client.data == null ? null : ((Player.PlayerData)client.data).player;
+
+            try
+            {
+                Dispatch(client, p, mID, mObj);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Util.LogError($"Failed to handle message '{mID}' ({where}) from {client.GetIPString()}: {ex.GetType().Name}: {ex.Message}");
+                return false;
+            }
         }
 
         private void Dispatch(FeatherClient client, Player p, string mID, BSONObject mObj)
         {
-#if DEBUG
-            Util.Log("Got message: " + mID);
-#endif
+            Util.Trace($"dispatch '{mID}' from {client.GetIPString()} ({mObj.Count} field(s)){(p == null ? ", no player yet" : string.Empty)}");
             switch (mID)
             {
                 case MsgLabels.Ident.VersionCheck:
@@ -288,6 +438,10 @@ namespace PixelWorldsServer2.Networking.Server
                     break;
 
                 default:
+                    // Keeping the ping answer preserves the behaviour of the original server, but
+                    // an unknown ID is now reported: silently answering a request the client is
+                    // waiting for looks exactly like a hung login.
+                    Util.LogWarning($"Unhandled message '{mID}' from {client.GetIPString()} (answered with a ping).");
                     pServer.OnPing(client, 1);
                     break;
             }
@@ -429,17 +583,57 @@ namespace PixelWorldsServer2.Networking.Server
             return spots;
         }
 
+        /// <summary>
+        /// With <c>--trace</c>: stores the exact BSON that was sent back for <c>GPd</c>, so the
+        /// reply can be inspected/compared offline when a real client rejects it.
+        /// </summary>
+        private static void DumpLogonReply(BSONObject response, BSONObject playerData)
+        {
+            try
+            {
+                File.WriteAllBytes("login-gpd.bin", SimpleBSON.Dump(response));
+                File.WriteAllBytes("login-pd.bin", SimpleBSON.Dump(playerData));
+
+                Util.Trace("The exact GPd reply was written to login-gpd.bin (and pD to login-pd.bin).");
+            }
+            catch (Exception ex)
+            {
+                Util.LogWarning("Could not write the logon dump: " + ex.Message);
+            }
+        }
+
+        /// <summary>Describes a credential without revealing it (length + shape only).</summary>
+        private static string Describe(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return "empty";
+
+            bool hex = true;
+
+            foreach (char c in value)
+            {
+                if (!Uri.IsHexDigit(c))
+                {
+                    hex = false;
+                    break;
+                }
+            }
+
+            return $"{value.Length} chars ({(hex ? "hex" : "not-hex")})";
+        }
+
         public void HandlePlayerLogon(FeatherClient client, BSONObject bObj)
         {
-#if DEBUG
-            Util.Log("Handling player logon...");
-#endif
             if (client == null)
                 return;
 
             string cogID = BsonHelper.GetString(bObj, MsgLabels.CognitoId, string.Empty);
             string cogToken = BsonHelper.GetString(bObj, MsgLabels.CognitoToken, string.Empty);
             string ip = client.GetIPString();
+
+            // Never log the values themselves (they are credentials), only their shape: this is
+            // exactly what tells the two v103 logon flows apart when a real client fails to log in.
+            Util.Trace($"GPd request from {ip}: {bObj.Count} field(s), Tk={Describe(cogToken)}, CoID={Describe(cogID)}.");
 
             var accHelper = pServer.GetAccountHelper();
             string issuedToken = null;
@@ -580,6 +774,8 @@ namespace PixelWorldsServer2.Networking.Server
             client.Send(resp);
 
             Util.Log($"Player '{p.Data.Name}' (ID {userID}) logged in from {ip}.");
+
+            Util.Trace($"GPd answered: U={resp[MsgLabels.UserID].stringValue}, pD={resp[MsgLabels.PlayerDataBinary].binaryValue.Length} bytes/{pd.Count} fields, UN={resp["UN"].stringValue}.");
         }
 
         // ------------------------------------------------------------------ worlds
