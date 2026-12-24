@@ -68,6 +68,12 @@ namespace PixelWorldsServer2
                 }
 
                 config.Port = port;
+
+                if (options.GameVersion.HasValue)
+                {
+                    config.GameVersion = options.GameVersion.Value;
+                    Util.Log($"Game version override: {config.GameVersion} (command line).");
+                }
                 Util.Log($"Server port: {port}{(options.Port.HasValue ? " (command line override)" : string.Empty)}");
 
                 if (Util.Verbose)
@@ -330,6 +336,7 @@ namespace PixelWorldsServer2
             Console.WriteLine("  --port <port>    Override the port from config.txt (default 10001)");
             Console.WriteLine("  --root <dir>     Directory that contains config.txt, items.txt, player.dat");
             Console.WriteLine("  --trace          Log every packet in and out (use this when a client misbehaves)");
+            Console.WriteLine("  --game-version <n>  Protocol version answered to VChk (default: gameversion in config.txt)");
             Console.WriteLine("  --no-client-identity");
             Console.WriteLine("                   Do not touch the Pixel Worlds client registry (see docs/SETUP-WINDOWS.md 8.2)");
             Console.WriteLine("  --help           Show this help");
@@ -346,6 +353,7 @@ namespace PixelWorldsServer2
             public bool ShowHelp;
             public bool Trace;
             public bool SkipClientIdentityFix;
+            public int? GameVersion;
 
             public static StartupOptions Parse(string[] args)
             {
@@ -388,6 +396,19 @@ namespace PixelWorldsServer2
 
                         case "--no-client-identity":
                             options.SkipClientIdentityFix = true;
+                            break;
+
+                        case "--game-version":
+                        case "--version":
+                            if (i + 1 < args.Length && int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int gameVersion))
+                            {
+                                options.GameVersion = gameVersion;
+                                i++;
+                            }
+                            else
+                            {
+                                Util.LogWarning("--game-version needs a numeric value, ignoring it.");
+                            }
                             break;
 
                         case "--root":

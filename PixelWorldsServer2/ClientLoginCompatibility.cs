@@ -61,7 +61,18 @@ namespace PixelWorldsServer2
                         return;
                     }
 
-                    List<string> valueNames = key.GetValueNames()
+                    string[] allValues = key.GetValueNames();
+
+                    if (allValues.Length > 0)
+                    {
+                        // Names only (never the values - one of them is the client's identity).
+                        // They tell which client build is installed, which is what decides the
+                        // protocol version the client expects.
+                        Util.Log("Client login fix: the client registry holds these values: " +
+                                 string.Join(", ", allValues));
+                    }
+
+                    List<string> valueNames = allValues
                         .Where(name => name != null &&
                                        name.StartsWith(CognitoIdentityPrefix, StringComparison.OrdinalIgnoreCase))
                         .ToList();

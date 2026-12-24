@@ -172,8 +172,31 @@ Perbaikan (putaran ini):
 3. `mc < 0` / `mc` tak terbaca / paket tanpa `mc` tetap dicoba di-dispatch isinya lalu diabaikan
    (bukan diputus).
 
-Status: **FAIL → menunggu uji ulang**. Build yang diuji user (`b346b0f`) **belum** memuat fix
-registry Cognito (`98eb00f`), jadi keduanya baru akan teruji bersamaan pada build berikutnya.
+Putaran 9 — perbandingan menyeluruh dengan `example/fix-critical=login` (bukan hanya satu file).
+Temuan baru dari trace `--trace` milik user (build `b346b0f`):
+
+1. **Server kita membanjiri client dengan paket `p` sebelum login.** Trace:
+   `-> 127.0.0.1 66B [VChk,p]` lalu `-> 127.0.0.1 36B [p]` berulang ± 8 kali/detik, sementara
+   client belum punya player. Dua server pembanding (`example/LTPS Yedek 2`,
+   `example/fix-critical=login`) **tidak** melakukannya: `PWServer.OnPing` mereka langsung `return`
+   bila `p == null`, dan tick mereka hanya ping lewat `p.SendPing()` (yang juga men-dedupe paket
+   `p` yang belum terkirim). Kita punya cabang `else client.Send(new BSONObject("p"))` di `Tick()`
+   dan di `OnPing` → paket `p` mengalir ke client yang sedang login. Sudah dihapus (sekarang hanya
+   `Util.Trace`, tanpa paket).
+2. **Versi protokol.** `example/fix-critical=login` menjawab `VChk` dengan **`Version = 92`**, bukan
+   103. Kalau client user adalah build v92, jawaban 103 membuat client berhenti tepat setelah
+   version check (gejala: `Version check ... answered 103` lalu tidak ada `GPd`). Karena itu
+   ditambahkan flag `--game-version <n>` (tanpa mengedit `config.txt`) untuk menguji 92 vs 103
+   dalam hitungan detik.
+3. Nama-nama value registry client sekarang dicatat saat start (`Client login fix: the client
+   registry holds these values: ...`) — dari situ build client bisa dikenali.
+
+Yang **sama** dengan pembanding (tidak perlu diubah): lookup akun via `CognitoID`+`Token` lalu
+create bila tidak ada (`AccountHelper`), `mc == 0` = loop kosong (bukan error), paket `VChk` dijawab
+`{ID, VN}`, format framing `[int32 panjang][BSON]`, dan `SendPing` yang men-dedupe.
+
+Status: **FAIL → menunggu uji ulang** dengan build yang memuat: no-op batch kosong (`a02a402`),
+registry Cognito identity (`98eb00f`), tanpa ping ke client yang belum login (putaran ini).
 
 Selain itu putaran ini menambahkan diagnostik `--trace` (paket masuk/keluar, bentuk `Tk`/`CoID`,
 peringatan paket yang belum didukung, dump `login-gpd.bin`/`login-pd.bin`) dan prosedur diagnosis di

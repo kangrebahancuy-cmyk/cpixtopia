@@ -326,6 +326,27 @@ Client login fix: restart the Pixel Worlds client if it was already open, then l
 
 Setelah itu **tutup client sepenuhnya** (bukan minimize), buka lagi, lalu login.
 
+**Cek versi client.** Value di key itu juga menunjukkan build client yang terpasang. Server
+mencetak nama-nama value-nya saat start (`Client login fix: the client registry holds these
+values: ...`), atau jalankan manual:
+
+```bat
+reg query "HKCU\Software\Kukouri\Pixel Worlds"
+```
+
+Kalau client Anda ternyata **bukan v103** (mis. build v92 seperti yang dilayani
+`example/fix-critical=login`, yang menjawab `Version = 92`), jawaban `VChk` harus disamakan —
+kalau tidak, client berhenti tepat setelah version check. Ubah `gameversion` di `config.txt`
+**atau** jalankan sekali dengan flag (tanpa mengedit file):
+
+```bat
+scripts\run.bat --game-version 92
+scripts\run.bat --game-version 103
+```
+
+Ciri di log: dengan versi yang salah, `Version check ... (answered N)` muncul lalu client berhenti
+tanpa pernah mengirim `GPd` (hanya batch kosong/heartbeat).
+
 **Manual** (kalau server jalan di komputer lain, atau fix otomatis dimatikan):
 
 ```bat
@@ -491,6 +512,7 @@ tidak berubah pada migrasi .NET 10 ini.
 | Jalankan server | `scripts\run.bat` |
 | Jalankan di port lain | `scripts\run.bat --port 10002` |
 | Jalankan dengan **trace paket** (diagnosis login) | `scripts\run.bat --trace` |
+| Jawab `VChk` dengan versi lain (uji cepat) | `scripts\run.bat --game-version 92` |
 | Fix `Critical login error...` (client PC) | `scripts\fix-client-login.bat` (lihat 8.2) |
 | Matikan fix registry otomatis | `scripts\run.bat --no-client-identity` |
 | Jalankan dari hasil build | `PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe --root C:\PWServer\cpixtopia` |

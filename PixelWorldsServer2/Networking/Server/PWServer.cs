@@ -57,7 +57,11 @@ namespace PixelWorldsServer2.Networking.Server
         private long lastAutosaveMs = 0;
         private long lastDiscordUpdateTime = 0;
 
-        /// <summary>Protocol version announced to the client ("VChk"); v103 expects 92.</summary>
+        /// <summary>
+        /// Protocol version announced to the client ("VChk"). Comes from "gameversion" in
+        /// config.txt (default 103, the value the v103 reference server answers) and can be
+        /// overridden with --game-version.
+        /// </summary>
         public int Version = ServerConfig.DefaultProtocolVersion;
 
         public int ExitCode { get; private set; }
@@ -662,8 +666,10 @@ namespace PixelWorldsServer2.Networking.Server
 
             if (p == null)
             {
-                // Not logged in yet: answer with the plain keep-alive packet.
-                client.Send(new BSONObject(MsgLabels.Ident.Ping));
+                // No player yet (the client is still in its own logon: version check, Cognito,
+                // GPd). The reference server (example/fix-critical=login -> PWServer.OnPing) does
+                // nothing at all in this case; sending "p" packets into a logon in progress is what
+                // made the v103 client answer with empty batches forever instead of sending GPd.
                 return;
             }
 
@@ -751,10 +757,12 @@ namespace PixelWorldsServer2.Networking.Server
 
                         Player p = client.data == null ? null : ((Player.PlayerData)client.data).player;
 
+                        // Only a logged in player is pinged (same as the reference server). Before
+                        // the logon finishes the client must not receive anything it did not ask for.
                         if (p != null)
                             p.SendPing();
                         else
-                            client.Send(new BSONObject(MsgLabels.Ident.Ping));
+                            Util.Trace($"No ping for {client.GetIPString()}: the client has not logged in yet.");
                     }
                 }
 
