@@ -4,9 +4,30 @@ Dokumen ini menjelaskan **apa yang diaudit, apa yang diubah, mengapa diubah, dan
 dipertahankan**. Semua keputusan mengikuti aturan: audit dulu, jangan rewrite borongan, jangan
 hapus fitur, jangan ubah protokol/DB tanpa bukti.
 
-Status verifikasi ada di [`FINAL-REPORT.md`](FINAL-REPORT.md). Ringkasnya: **Release build hijau
-(0 warning, 0 error) dan 39/39 automated test lulus** di Windows + .NET 10 SDK; **uji in-game dengan
-client v103 belum dilakukan** (butuh client asli).
+Status verifikasi ada di [`FINAL-REPORT.md`](FINAL-REPORT.md).
+
+> ## ⚠️ Putaran 16 — arah proyek berubah: source v103 dipakai utuh
+>
+> Sampai putaran 15 server ini adalah **port** dari kode lama (`World/`, `Networking/`,
+> `DataManagement/`) dengan tambalan demi tambalan, dan client tetap kembali ke loading saat masuk
+> world. Karena `example/fix-critical=login` ternyata berisi **dua** implementasi dan yang benar-benar
+> jalan adalah yang v103 (`Protocol/`, `Server/`, `DataAccess/`), seluruh isi folder itu sekarang
+> **dipakai apa adanya** sebagai server:
+>
+> | Yang diambil | Keterangan |
+> | --- | --- |
+> | `Protocol/`, `Server/`, `DataAccess/`, `Data/`, `appsettings.json`, `log4net.config`, `Program.cs`, `.csproj` | utuh dari `example/fix-critical=login/PixelWorldsServer2` (150+ file) |
+> | Kode lama (`World/`, `Networking/`, `Player/`, `Database/`, `Kernys.Bson/`, `DiscordBot.cs`) | tetap ada di proyek, **tidak dipakai** jalur v103 — sama seperti di source aslinya, di mana keduanya hidup berdampingan |
+> | `ClientLoginCompatibility.cs` + pemanggilannya di `Program.cs` | **dihapus** (permintaan eksplisit: jangan ada auto login ke akun dev/admin) |
+> | Admin console | ikut dari source v103 (`Server/Admin/AdminConsole.cs`), fitur yang sama dengan console lama repo ini (list, worlds, getinfo, givegems, setgems, setrank/setadmin/setmod/setvip, save, stop) |
+> | `config.txt`, `scripts/*`, `tests/*`, `docs/*` | milik repo ini, dipertahankan & disesuaikan |
+>
+> Akibatnya: penyimpanan pindah dari SQLite (`pixelworlds.db`) ke JSON per pemain/world di
+> `SaveData/`, command chat in-game (`/help`, `/item`, …) hilang karena source v103 tidak punya
+> console chat, dan test suite ditulis ulang untuk protokol v103 (TCP + BSON sungguhan).
+>
+> Baris 1–44 di bawah adalah **riwayat** perbaikan pada port lama; dibiarkan sebagai catatan karena
+> banyak akar masalahnya masih menjelaskan mengapa perilakunya berbeda dari source v103.
 
 ---
 
@@ -36,7 +57,7 @@ client v103 belum dilakukan** (butuh client asli).
 
 ---
 
-## 2. Struktur baru
+## 2. Struktur baru (putaran 1–15, port lama — lihat catatan putaran 16 di atas)
 
 ```
 PixelWorldsServer2/
@@ -299,4 +320,39 @@ total (dua kelas berbeda, dua jalur berbeda).
 | 43 | pemain "diam" setelah world terkirim (paket tidak pernah keluar) | `HandleGetWorld` menyetel `isLoadingWorld = true` dan hanya `GSb` yang membatalkannya, padahal loop tick melewati player yang `isLoadingWorld` → semua paket (`rOP`, `AnP`, chat) tetap di antrean | flag tidak lagi disetel setelah GWC (server pembanding tidak punya gate ini), `p.Tick()` langsung dipanggil |
 | 44 | `JR` (join result) bisa berarti lain di client | enum lama: `UNAVAILABLE = 2` (di client = *too many players in world*), `MAINTENANCE = 3` | enum disamakan dengan `Protocol/Constants/WorldJoinResult.cs` (0..10, `UNAVAILABLE = 8`), balasan `TTjW` juga membawa `WN` + `WB` seperti `TryToJoinWorldResponse` |
 
+---
 
+## 8. Struktur setelah putaran 16 (source v103 utuh)
+
+```
+PixelWorldsServer2/
+├─ Program.cs                     Generic Host: DI, log4net, config.txt (port), console admin
+├─ Protocol/
+│  ├─ Constants/                  enum v103 (BlockType, TutorialState, WorldJoinResult, ...)
+│  ├─ Packet/Request|Response/    DTO paket v103 + serializer khusus (GetWorldResponse, ...)
+│  ├─ Players|Worlds/             model world/collectable/seed/item
+│  └─ Utils/                      NetStrings, LZMATools, ConfigData, PositionConversions, ...
+├─ Server/
+│  ├─ ServerHostedService.cs      load TUTORIAL1..12, bind port, supervise TCP, simpan saat stop
+│  ├─ Network/TcpServer.cs        framing [int32][BSON], validasi mc, queue per pemain
+│  ├─ Event/EventManager.cs       antrian event per pemain + EventHandler semua paket
+│  ├─ Worlds/{World,WorldManager}.cs
+│  ├─ Players/{Player,PlayerManager}.cs
+│  └─ Admin/AdminConsole(.Service).cs
+├─ DataAccess/                    penyimpanan JSON (SaveData/Players, SaveData/Worlds)
+├─ Data/                          blocks-config.csv, PIXELSTATION.bin, tutorial-world.bin, ...
+├─ Networking/, World/, Player/, Database/, Kernys.Bson/, DiscordBot.cs
+│                                 kode lama yang ikut source v103, tidak dipakai jalur v103
+└─ appsettings.json, log4net.config
+```
+
+Pemetaan kebutuhan → berkas:
+
+| Kebutuhan | Berkas |
+| --- | --- |
+| Paket world `GWC` | `Protocol/Packet/Response/GetWorldResponse.cs` (+ `GetWorldCompressedResponse.cs`) |
+| Logon `GPd`, join world, block, chat, dsb. | `Server/Event/EventHandler.cs` |
+| Framing & lifecycle koneksi | `Server/Network/TcpServer.cs` |
+| Urutan shutdown (stop listener → event → save) | `Server/ServerHostedService.cs` |
+| Admin console | `Server/Admin/AdminConsole.cs` |
+| Penyimpanan pemain/world | `DataAccess/Database.cs` |

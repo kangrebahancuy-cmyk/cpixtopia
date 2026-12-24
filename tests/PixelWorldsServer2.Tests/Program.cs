@@ -113,9 +113,7 @@ namespace PixelWorldsServer2.Tests
         {
             string filter = args != null && args.Length > 0 ? args[0] : null;
 
-            ParserAndInventoryTests.Register(tests);
             ProtocolIntegrationTests.Register(tests);
-            AdminConsoleTests.Register(tests);
 
             Console.WriteLine("PixelWorldsServer2 test suite");
             Console.WriteLine($"Running {tests.Count} test(s){(filter == null ? string.Empty : " filtered by '" + filter + "'")}...");

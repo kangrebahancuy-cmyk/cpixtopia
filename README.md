@@ -1,111 +1,98 @@
-# PixelWorldsServer2
+# PixelWorldsServer2 — server Pixel Worlds v103 (.NET 10)
 
-First ever Pixel Worlds Private Server (Can be validated by the date this repo was created),
-[Also this is the second version of PWPS, refer to github.com/playingoDEERUX/PixelWorldsServer for V1 which was released way earlier and has less features than this]
+Server ini **memakai seluruh implementasi v103 dari [`example/fix-critical=login`](example/fix-critical=login)**
+(folder `Protocol/`, `Server/`, `DataAccess/`, plus `Data/` dan `appsettings.json`), yaitu sumber yang
+sama dengan build yang sudah terbukti jalan di client v103. Satu-satunya yang dibuang dari source itu
+adalah **kode auto login**: server tidak menulis Cognito identity ke registry client dan tidak memaksa
+client masuk ke akun tertentu (lihat [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md) §8.2).
 
-> **Client version:** server menjawab `VChk` dengan `VN = 103` (default `gameversion` di
-> `config.txt`), sama dengan repo referensi `example/Pixel-Worlds-Server-main`. Login dengan
-> Cognito maupun dengan token server (`LoginTokenUpdate`, gaya client di folder `example/`)
-> dua-duanya didukung. Panduan Windows: [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md).
->
-> **Client PC & "Critical login error...":** client v103 PC berhenti sebelum mengirim `GPd` bila
-> Cognito identity di registry-nya kosong. Server mengisi identity lokal saat start (Windows, hanya
-> bila kosong) dan ada `scripts\fix-client-login.bat` untuk manual — lihat
-> [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md) §8.2.
->
-> **Status migrasi (.NET 10 / client v103):** Release build **hijau (0 warning, 0 error)** dan
-> test suite **39/39 lulus** (Windows 10/11 + .NET 10 SDK). Yang belum: uji in-game dengan client
-> v103. Baca [`docs/FINAL-REPORT.md`](docs/FINAL-REPORT.md) untuk status per persyaratan
-> (PASS / FAIL / NOT IMPLEMENTED / NOT TESTED / BLOCKED) dan
-> [`docs/MIGRATION-v103.md`](docs/MIGRATION-v103.md) untuk daftar perubahan + akar masalah setiap bug.
+Yang ditambahkan repo ini di atas source tersebut: skrip `scripts\build|run|test`, berkas
+konfigurasi (`config.txt`, `appsettings.json`), dokumentasi, dan test suite yang berjalan lewat TCP
+sungguhan (`tests/`).
+
+> **Panduan Windows langkah demi langkah:** [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md)
+> **Status & laporan akhir:** [`docs/FINAL-REPORT.md`](docs/FINAL-REPORT.md)
+> **Daftar perubahan / akar masalah:** [`docs/MIGRATION-v103.md`](docs/MIGRATION-v103.md)
 
 ## Requirement
 
-- .NET 10 SDK
-- `player.dat`, `items.txt` di samping executable (atau di folder `--root`)
-- Folder `maps/` (dibuat otomatis; world disimpan sebagai `.map`)
+- .NET 10 SDK (Windows: <https://dotnet.microsoft.com/download/dotnet/10.0>)
+- Folder `Data\` di samping executable (disalin otomatis oleh build): `blocks-config.csv`,
+  `default-blocks-config.csv`, `wearable-animation-storage.json`, `PIXELSTATION.bin`,
+  `tutorial-world.bin`
 
 ## Build & run
 
-**Windows** (lihat tutorial lengkap di [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md)):
+**Windows:**
 
 ```bat
-scripts\build.bat
-scripts\run.bat
-scripts\run.bat --port 10002
-scripts\test.bat
+scripts\build.bat     rem restore + Release build, warning = error
+scripts\run.bat       rem pakai config.txt (default port 10001)
+scripts\test.bat      rem test suite (TCP + BSON sungguhan)
 ```
 
 **Linux / macOS:**
 
 ```bash
-./scripts/build.sh                  # restore + Release build, warning = error
-./scripts/run.sh                    # pakai config.txt (default port 10001)
-./scripts/run.sh --port 10002       # override port
-./scripts/run.sh --root /data/pw    # lokasi database/items/player.dat/maps
-./scripts/test.sh                   # 37 test (parser, protokol, admin console)
-./scripts/test.sh Pay               # filter nama test
+./scripts/build.sh
+./scripts/run.sh
+./scripts/test.sh
 ```
 
-`config.txt` (lihat `config.example.txt`):
+`config.txt` — server v103 hanya membaca port:
 
 ```ini
-port=10001
-gameversion=103
-maxplayers=200
-autosave_seconds=60
-max_queued_events=256
-enable_discord_bot=false
-discord_token=
-enable_beta_message=true
+port|10001
 ```
 
-Kalau port sudah dipakai, server mencetak error yang jelas dan keluar dengan **exit code 1**
-(tidak pernah "terlihat jalan" tanpa listener).
+`PixelWorldsServer2/appsettings.json` — lokasi data:
 
-`Ctrl+C` / `SIGTERM` / `stop` di console menjalankan shutdown berurutan: stop listener → stop game
-loop → selesaikan event → simpan player & world → tutup DB → exit.
+```json
+{ "Database": { "DataPath": "SaveData" } }
+```
+
+Pemain dan world disimpan sebagai JSON (`SaveData\Players\*.json`, `SaveData\Worlds\*.json`). Log
+ada di `logs\logfile.txt` di samping executable (diatur `log4net.config`).
+
+Kalau port sudah dipakai, server berhenti dengan pesan jelas:
+`Cannot start server: port 10001 is already in use.` — tidak pernah "terlihat jalan" tanpa listener.
+
+`stop` di admin console / `Ctrl+C` menjalankan shutdown berurutan: stop listener → selesaikan event
+yang masih jalan → simpan semua pemain & world → exit.
 
 ## Admin console
 
-Ketik di terminal server: `help`, `list`, `getinfo <nama|id>`, `givegems <nama> <jumlah>`,
-`setgems <nama> <jumlah>`, `setrank <nama> <player|moderator|influencer|admin>`, `worlds`,
-`save`, `stop`.
+Konsol aktif di jendela server:
 
-## Command chat player
+```
+help / ?                          daftar perintah
+list / players                    pemain online
+worlds                            world yang dimuat
+getinfo <nama|id>                 detail pemain
+givegems <nama|id> <n>            tambah/kurangi gems
+setgems <nama|id> <n>             set gems
+setrank <nama|id> <none|moderator|admin|influencer>
+setadmin / setmod / setvip        singkatan rank
+save                              simpan semua
+stop / shutdown                   simpan lalu berhenti
+```
 
-`/help`, `/item <id>`, `/find <kata...>`, `/register <nama> <pass>`, `/login <nama> <pass>`,
-`/gm <pesan>` (100 gems), `/spin`, `/pay <nama> <jumlah>` (50–9.999.999), `/clearinv`.
+## Fitur (mengikuti implementasi v103)
 
-`/seed` **tidak diimplementasikan** — tidak ada implementasi yang bisa diverifikasi di repo asli
-maupun di kedua repo referensi (lihat `docs/FINAL-REPORT.md` §3).
+- Login v103 lewat `GPd` (token flow: `LoginTokenUpdate` → token 24 karakter), akun baru otomatis
+  `SUBJECT_XXXXXXX`
+- World: `PIXELSTATION` (dari `Data/PIXELSTATION.bin`) + `TUTORIAL1..TUTORIAL12`, world lain
+  di-generate dan disimpan sebagai JSON
+- Paket world lengkap sesuai `GetWorldResponse` v103 (`WorldSizeSettingsType`, empat layer, hit
+  buffer, collectables, planted seeds, world items)
+- Set/break block (foreground, background, air), collect, seed & harvest, wearable/weapon, chat
+  world, status icon, kamera zoom, rename pemain, menu world info, sync time, ping
+- Per-pemain event queue: paket satu pemain diproses berurutan, pemain lain tidak saling tunggu
+- Framing TCP `[int32 panjang][BSON]` dengan batas ukuran paket dan validasi `mc`
+- Penyimpanan JSON per pemain/world + log rolling
 
-## Features
+## Tidak termasuk
 
-- Multiplayer
-- Breaking/Placing Blocks/Water/Gates + Damaging them
-- Registration System
-- Chatting
-- Wearing Clothes
-- Collecting/Collectables & Dropped items
-- Worlds
-- Broadcasting Global Message
-- Saving/Loading players/worlds from SQLite & file (You will need 'maps' folder in location of server executable, world files are saved as .map)
-- NOTE: The Player & World session managers keeps players in memory before flushing them to DB, even if a player goes offline - it takes some time for a player session to be unloaded.
-- Shop working with almost all packs
-- Basic Lock System with ownership
-- Proper Ticking System and message handling just like in real PW so that the PW Client never dies or gets disconnected randomly
-- Getting free items via /give and /find
-- Proper TCP Server with Timeout Handling (within my own FeatherNet TCP wrapper)
-- Easy management
-- Respawning to Spawn Entrance
-- Multithreading: per-player event queues (one sequential queue per player, players independent), packet sending and sessions are thread-safe
-- Proper Admin Console (see above)
-- Logger Thread
-- Integrated/Embedded Discord Bot
-- Proper Session Management
-- Proper message framing to handle packets beyond 64KB if ever needed (within my own FeatherNet TCP wrapper)
-- Many more
-
-Fast & Reliable Code: Uses SQLite as backend for Database Management (Microsoft.Data.Sqlite, so it
-runs on .NET 10 on Windows & Linux without native SQLite builds).
+- Kode auto login (penulisan Cognito identity ke registry) — lihat §8.2 di panduan
+- Command chat admin di dalam game (`/give`, `/item`, …) — administrasi lewat admin console
+- Embedded Discord bot & `MusicIndex`/`WorldItems` khusus: source v103 tidak memakainya

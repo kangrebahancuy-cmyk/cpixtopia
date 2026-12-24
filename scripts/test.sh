@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the unit + protocol integration test suite (no external test framework needed).
 #   scripts/test.sh            run everything
-#   scripts/test.sh /pay       only tests whose name contains "/pay"
+#   scripts/test.sh Gw       only tests whose name contains "Gw"
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

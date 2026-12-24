@@ -1,7 +1,7 @@
 @echo off
 rem Runs the unit + protocol integration test suite.
 rem   scripts\test.bat            run everything
-rem   scripts\test.bat /pay       only tests whose name contains "/pay"
+rem   scripts\test.bat Gw       only tests whose name contains "Gw"
 setlocal EnableExtensions
 
 where dotnet >nul 2>nul

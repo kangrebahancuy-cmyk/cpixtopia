@@ -2,46 +2,37 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- Migration: netcoreapp3.1 -> net10.0 -->
     <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Platforms>AnyCPU;x64</Platforms>
-    <RootNamespace>PixelWorldsServer2</RootNamespace>
-    <AssemblyName>PixelWorldsServer2</AssemblyName>
-
-    <!-- The code base was written for C# 8 era and relies on classic null handling.
-         Keep nullable disabled so the migration does not change any runtime behaviour. -->
-    <Nullable>disable</Nullable>
-    <ImplicitUsings>disable</ImplicitUsings>
-    <LangVersion>latest</LangVersion>
-
-    <!-- Deterministic, culture independent number parsing/formatting (important for
-         items.txt, config.txt and world map serialization). -->
-    <InvariantGlobalization>true</InvariantGlobalization>
-    <Deterministic>true</Deterministic>
-
-    <!-- Style-only analyzers are disabled on purpose: only real compiler
-         diagnostics (errors + warnings) should influence the build result. -->
-    <EnableNETAnalyzers>false</EnableNETAnalyzers>
-    <AnalysisMode>None</AnalysisMode>
+    <NoWarn>$(NoWarn);CS0114;CS0660;CS0661;CS8632;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8622;CS8625;CS8765;CS0168;CS0219;CS0414;CS0649;CS0162;CS0169;CA2022</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Discord.Net" Version="3.1.0" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
-    <!-- Overrides the transitive SQLitePCLRaw 2.1.11 that Microsoft.Data.Sqlite 10.0.0 pulls in.
-         That build bundles SQLite < 3.50.2 (CVE-2025-6965 / GHSA-2m69-gcr7-jv3q), which the SDK
-         reports as NU1903 and therefore fails a -warnaserror build. 2.1.12 is the first version
-         outside the affected range and stays on the same major version. -->
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+    <PackageReference Include="Discord.Net" Version="3.20.2" />
+    <PackageReference Include="log4net" Version="3.6.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Log4Net.AspNetCore" Version="10.0.0" />
+    <PackageReference Include="MongoDB.Bson" Version="3.14.2" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="SevenZip" Version="19.0.0" />
+    <PackageReference Include="SQLite" Version="3.55.0" />
+    <PackageReference Include="System.Data.SQLite.Core" Version="1.0.119" />
   </ItemGroup>
 
-  <!-- Runtime assets. They live in the repository root so the server can be started
-       from the source folder, while a build output folder still gets a complete copy. -->
   <ItemGroup>
-    <None Include="../items.txt" Link="items.txt" CopyToOutputDirectory="PreserveNewest" Condition="Exists('../items.txt')" />
-    <None Include="../player.dat" Link="player.dat" CopyToOutputDirectory="PreserveNewest" Condition="Exists('../player.dat')" />
+    <Content Include="Data\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="appsettings.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="log4net.config">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
 </Project>

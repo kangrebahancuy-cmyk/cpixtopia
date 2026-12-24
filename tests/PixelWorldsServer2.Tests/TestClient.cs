@@ -1,170 +1,139 @@
 using System;
 using System.Collections.Generic;
-using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
-using Kernys.Bson;
-using PixelWorldsServer2.Networking;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 
 namespace PixelWorldsServer2.Tests
 {
     /// <summary>
-    /// A minimal Pixel Worlds v103 protocol client: it speaks exactly the same framing as the
-    /// real client (4 byte little endian length + BSON document with "mc"/"m0..mN") and is
-    /// used to drive the server over a real TCP socket.
+    /// Raw v103 client: speaks the real framing ([int32 length][BSON document with m0..mN, mc])
+    /// over a real TCP socket and parses the documents with MongoDB.Bson, exactly like the server.
     /// </summary>
     internal sealed class TestClient : IDisposable
     {
-        private readonly TcpClient tcp;
+        private readonly TcpClient socket;
         private readonly NetworkStream stream;
-        private readonly Queue<BSONObject> messages = new Queue<BSONObject>();
+        private readonly Queue<BsonDocument> messages = new Queue<BsonDocument>();
+        private readonly List<byte> pending = new List<byte>();
+        private int messageIndex;
+        private bool disposed;
 
-        public string CogID = "test-cognito";
-        public string CogToken = "test-token";
-        public uint UserID;
         public string Name = string.Empty;
+        public string Token = string.Empty;
 
-        public TestClient(int port, string cogID = null, string cogToken = null)
+        public TestClient(int port)
         {
-            // Every client is its own account unless an identity is passed explicitly.
-            CogID = cogID ?? "cognito-" + Guid.NewGuid().ToString("N");
-            CogToken = cogToken ?? "token-" + Guid.NewGuid().ToString("N");
-
-            tcp = new TcpClient();
-            tcp.Connect(IPAddress.Loopback, port);
-            tcp.NoDelay = true;
-            stream = tcp.GetStream();
+            socket = new TcpClient();
+            socket.NoDelay = true;
+            socket.Connect("127.0.0.1", port);
+            stream = socket.GetStream();
+            stream.ReadTimeout = 1000;
         }
 
-        public bool IsConnected
-        {
-            get
-            {
-                try
-                {
-                    return tcp.Connected;
-                }
-                catch (Exception)
-                {
-                    return false;
-                }
-            }
-        }
+        public bool IsConnected => !disposed && socket.Connected;
 
-        public void Send(params BSONObject[] packets)
+        // ------------------------------------------------------------------ transport
+
+        public void Send(params BsonDocument[] packets)
         {
-            BSONObject batch = new BSONObject();
+            if (packets == null || packets.Length == 0)
+                return;
+
+            BsonDocument batch = new BsonDocument();
 
             for (int i = 0; i < packets.Length; i++)
-                batch[$"m{i}"] = packets[i];
+            {
+                if (packets[i] != null)
+                    batch.Add($"m{i}", packets[i]);
+            }
 
-            batch["mc"] = packets.Length;
+            batch.Add("mc", packets.Length);
 
-            byte[] payload = SimpleBSON.Dump(batch);
-            int frameLength = payload.Length + 4;
-            byte[] frame = new byte[frameLength];
-
-            Array.Copy(BitConverter.GetBytes(frameLength), frame, 4);
-            Buffer.BlockCopy(payload, 0, frame, 4, payload.Length);
+            byte[] payload = batch.ToBson();
+            byte[] frame = new byte[payload.Length + 4];
+            BitConverter.GetBytes(payload.Length + 4).CopyTo(frame, 0);
+            payload.CopyTo(frame, 4);
 
             stream.Write(frame, 0, frame.Length);
             stream.Flush();
         }
 
-        private bool WaitForData(int timeoutMs)
+        public BsonDocument Packet(string id)
         {
-            long deadline = Environment.TickCount64 + timeoutMs;
+            return new BsonDocument { { "ID", id } };
+        }
 
-            while (Environment.TickCount64 < deadline)
+        /// <summary>Reads whatever is available and queues every message of every frame.</summary>
+        private void Pump(int timeoutMs)
+        {
+            if (disposed)
+                return;
+
+            try
             {
+                if (!stream.DataAvailable)
+                {
+                    Thread.Sleep(10);
+                    return;
+                }
+
+                byte[] buffer = new byte[8192];
+                int read = stream.Read(buffer, 0, buffer.Length);
+
+                if (read <= 0)
+                    return;
+
+                for (int i = 0; i < read; i++)
+                    pending.Add(buffer[i]);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            // split every complete frame out of the buffer
+            while (pending.Count >= 4)
+            {
+                int length = BitConverter.ToInt32(pending.ToArray(), 0);
+
+                if (length < 5 || length > 4 * 1024 * 1024)
+                {
+                    pending.Clear();
+                    return;
+                }
+
+                if (pending.Count < length)
+                    return;
+
+                byte[] payload = pending.GetRange(4, length - 4).ToArray();
+                pending.RemoveRange(0, length);
+
+                BsonDocument batch;
+
                 try
                 {
-                    if (tcp.Available > 0)
-                        return true;
+                    batch = BsonSerializer.Deserialize<BsonDocument>(payload);
                 }
                 catch (Exception)
                 {
-                    return false;
+                    continue;
                 }
 
-                Thread.Sleep(2);
-            }
+                int count = batch.Contains("mc") && batch["mc"].IsNumeric ? batch["mc"].ToInt32() : 0;
 
-            return false;
-        }
-
-        private bool ReadExact(byte[] buffer, int offset, int count, int timeoutMs)
-        {
-            long deadline = Environment.TickCount64 + timeoutMs;
-            int read = 0;
-
-            while (read < count)
-            {
-                if (Environment.TickCount64 > deadline)
-                    return false;
-
-                int got;
-
-                try
+                for (int i = 0; i < count; i++)
                 {
-                    got = stream.Read(buffer, offset + read, count - read);
+                    if (batch.TryGetValue($"m{i}", out BsonValue value) && value.IsBsonDocument)
+                        messages.Enqueue(value.AsBsonDocument);
                 }
-                catch (Exception)
-                {
-                    return false;
-                }
-
-                if (got <= 0)
-                    return false;
-
-                read += got;
             }
-
-            return true;
         }
 
-        /// <summary>Reads one batch and appends its messages to the internal queue.</summary>
-        public bool Pump(int timeoutMs)
-        {
-            if (!WaitForData(timeoutMs))
-                return false;
-
-            byte[] header = new byte[4];
-
-            if (!ReadExact(header, 0, 4, 3000))
-                return false;
-
-            int frameLength = BitConverter.ToInt32(header, 0);
-
-            if (frameLength <= 4 || frameLength > 200000)
-                throw new InvalidOperationException($"The server sent an invalid frame length ({frameLength}).");
-
-            byte[] payload = new byte[frameLength - 4];
-
-            if (!ReadExact(payload, 0, payload.Length, 10000))
-                return false;
-
-            BSONObject batch = SimpleBSON.Load(payload);
-            int count = BsonHelper.GetInt(batch, "mc", 0);
-
-            for (int i = 0; i < count; i++)
-            {
-                BSONObject message = BsonHelper.GetObject(batch, $"m{i}");
-
-                if (message != null)
-                    messages.Enqueue(message);
-            }
-
-            return true;
-        }
-
-        /// <summary>Waits for a message. <paramref name="id"/> null = any message.</summary>
-        public BSONObject WaitFor(string id, int timeoutMs = 5000)
-        {
-            return WaitFor(id, null, timeoutMs);
-        }
-
-        public BSONObject WaitFor(string id, Func<BSONObject, bool> predicate, int timeoutMs = 5000)
+        /// <summary>Waits for a message with the given ID (null = any message).</summary>
+        public BsonDocument WaitFor(string id, int timeoutMs = 5000)
         {
             long deadline = Environment.TickCount64 + timeoutMs;
 
@@ -172,214 +141,102 @@ namespace PixelWorldsServer2.Tests
             {
                 while (messages.Count > 0)
                 {
-                    BSONObject message = messages.Dequeue();
+                    BsonDocument message = messages.Dequeue();
 
-                    if (id != null && BsonHelper.GetString(message, "ID", string.Empty) != id)
-                        continue;
-
-                    if (predicate != null && !predicate(message))
+                    if (id != null && GetId(message) != id)
                         continue;
 
                     return message;
                 }
 
-                Pump(50);
+                Pump(10);
             }
 
             return null;
         }
 
+        public bool WaitForNoMessage(string id, int timeoutMs = 400)
+        {
+            return WaitFor(id, timeoutMs) == null;
+        }
+
+        public static string GetId(BsonDocument message)
+        {
+            return message != null && message.TryGetValue("ID", out BsonValue id) && id.IsString ? id.AsString : string.Empty;
+        }
+
         // ------------------------------------------------------------------ protocol helpers
 
-        public BSONObject VersionCheck()
+        public BsonDocument VersionCheck()
         {
-            Send(new BSONObject("VChk"));
-            return WaitFor("VChk", 5000);
-        }
-
-        public BSONObject Login(string cogID = null, string cogToken = null, int timeoutMs = 8000)
-        {
-            if (cogID != null)
-                CogID = cogID;
-
-            if (cogToken != null)
-                CogToken = cogToken;
-
-            Send(BuildPlayerDataRequest());
-
-            BSONObject response = WaitFor(null, m => BsonHelper.Has(m, "pD"), timeoutMs);
-
-            if (response == null)
-                throw new InvalidOperationException("The server did not answer the login (GPd) request.");
-
-            ApplyLoginResponse(response);
-
-            return response;
-        }
-
-        /// <summary>
-        /// Login exactly like the v103 client of the reference server: no Cognito id, only the
-        /// login token. The first login has an empty token and the server answers with
-        /// "LoginTokenUpdate"; every following login sends that token back.
-        /// Returns the token the server issued (null when a known token was reused).
-        /// </summary>
-        public string LoginWithToken(string token, int timeoutMs = 8000)
-        {
-            CogID = string.Empty;
-            CogToken = token ?? string.Empty;
-
-            Send(BuildPlayerDataRequest());
-
-            string issued = null;
-            BSONObject response = null;
-            long deadline = Environment.TickCount64 + timeoutMs;
-
-            // A first logon answers with LoginTokenUpdate + GPd, a known token only with GPd.
-            // Both packets have to be consumed in arrival order, otherwise waiting for the token
-            // packet would throw the GPd answer away.
-            while (response == null && Environment.TickCount64 < deadline)
-            {
-                BSONObject message = WaitFor(null, 50);
-
-                if (message == null)
-                    continue;
-
-                if (BsonHelper.GetString(message, "ID", string.Empty) == "LoginTokenUpdate")
-                {
-                    string value = BsonHelper.GetString(message, "Tk", string.Empty);
-
-                    if (value.Length > 0)
-                    {
-                        issued = value;
-                        CogToken = value;
-                    }
-
-                    continue;
-                }
-
-                if (BsonHelper.Has(message, "pD"))
-                    response = message;
-            }
-
-            if (response == null)
-                throw new InvalidOperationException("The server did not answer the login (GPd) request.");
-
-            ApplyLoginResponse(response);
-
-            return issued;
-        }
-
-        private BSONObject BuildPlayerDataRequest()
-        {
-            BSONObject gpd = new BSONObject("GPd");
-            gpd["CoID"] = CogID;
-            gpd["Tk"] = CogToken;
-            return gpd;
-        }
-
-        private void ApplyLoginResponse(BSONObject response)
-        {
-            string userIDHex = BsonHelper.GetString(response, "U", string.Empty);
-
-            if (userIDHex.Length > 0)
-                UserID = uint.Parse(userIDHex, System.Globalization.NumberStyles.HexNumber);
-
-            Name = BsonHelper.GetString(response, "rUN", string.Empty);
-        }
-
-        public bool JoinWorld(string worldName, int timeoutMs = 8000)
-        {
-            BSONObject request = new BSONObject("TTjW");
-            request["W"] = worldName;
+            BsonDocument request = Packet("VChk");
+            request["OS"] = "Windows";
+            request["OSt"] = 0;
             Send(request);
 
-            BSONObject response = WaitFor("TTjW", timeoutMs);
-
-            if (response == null)
-                return false;
-
-            return BsonHelper.GetInt(response, "JR", -1) == 0;
+            return WaitFor("VChk");
         }
 
-        public BSONObject LoadWorld(string worldName, int timeoutMs = 15000)
+        /// <summary>Full logon: GPd (token flow) and the returned GPd answer.</summary>
+        public BsonDocument Login(int timeoutMs = 8000)
         {
-            BSONObject request = new BSONObject("Gw");
-            request["W"] = worldName;
+            BsonDocument request = Packet("GPd");
+            request["Tk"] = Token ?? string.Empty;
+            request["CoID"] = string.Empty;
+            request["cgy"] = 877;
             Send(request);
 
-            BSONObject response = WaitFor("GWC", timeoutMs);
+            BsonDocument token = WaitFor("LoginTokenUpdate", timeoutMs);
 
-            if (response != null)
-            {
-                BSONObject loaded = new BSONObject("GSb");
-                Send(loaded);
-            }
+            if (token != null && token.TryGetValue("Tk", out BsonValue tokenValue))
+                Token = tokenValue.AsString;
 
-            return response;
+            BsonDocument answer = WaitFor("GPd", timeoutMs);
+
+            if (answer != null && answer.TryGetValue("UN", out BsonValue username))
+                Name = username.AsString;
+
+            return answer;
         }
 
-        /// <summary>Sends a chat line and returns the "System" reply (null when there is none).</summary>
-        public string Chat(string text, int timeoutMs = 5000)
+        public BsonDocument JoinWorld(string worldName, int timeoutMs = 8000)
         {
-            BSONObject chat = new BSONObject("WCM");
-            chat["msg"] = text;
-            Send(chat);
+            BsonDocument request = Packet("TTjW");
+            request["W"] = worldName;
+            request["WB"] = 0;
+            request["Amt"] = 0;
+            Send(request);
 
-            BSONObject reply = WaitFor("WCM", m =>
-            {
-                BSONObject cmb = BsonHelper.GetObject(m, "CmB");
-
-                if (cmb == null)
-                    return false;
-
-                return BsonHelper.GetString(cmb, "nick", string.Empty).Contains("System", StringComparison.OrdinalIgnoreCase);
-            }, timeoutMs);
-
-            if (reply == null)
-                return null;
-
-            BSONObject payload = BsonHelper.GetObject(reply, "CmB");
-
-            return payload == null ? null : BsonHelper.GetString(payload, "message", string.Empty);
+            return WaitFor("TTjW", timeoutMs);
         }
 
-        /// <summary>Waits for a broadcast chat message that contains the given text.</summary>
-        public string WaitForBroadcast(Func<string, bool> match, int timeoutMs = 5000)
+        public BsonDocument RequestWorld(string worldName, int timeoutMs = 15000)
         {
-            BSONObject reply = WaitFor("BGM", m =>
-            {
-                BSONObject cmb = BsonHelper.GetObject(m, "CmB");
+            BsonDocument request = Packet("Gw");
+            request["W"] = worldName;
+            request["WB"] = 0;
+            request["eID"] = string.Empty;
+            Send(request);
 
-                if (cmb == null)
-                    return false;
-
-                return match(BsonHelper.GetString(cmb, "message", string.Empty));
-            }, timeoutMs);
-
-            if (reply == null)
-                return null;
-
-            BSONObject payload = BsonHelper.GetObject(reply, "CmB");
-
-            return payload == null ? null : BsonHelper.GetString(payload, "message", string.Empty);
+            return WaitFor("GWC", timeoutMs);
         }
 
-        public void Move(double x, double y)
+        public BsonDocument SendAndWait(BsonDocument request, string expectedId, int timeoutMs = 5000)
         {
-            BSONObject move = new BSONObject("mP");
-            move["x"] = x;
-            move["y"] = y;
-            move["a"] = 0;
-            move["d"] = 0;
-            move["t"] = 0L;
-            Send(move);
+            Send(request);
+            return WaitFor(expectedId, timeoutMs);
         }
 
-        public void Disconnect()
+        public void Dispose()
         {
+            if (disposed)
+                return;
+
+            disposed = true;
+
             try
             {
-                tcp.Client.Shutdown(SocketShutdown.Both);
+                stream.Dispose();
             }
             catch (Exception)
             {
@@ -387,13 +244,11 @@ namespace PixelWorldsServer2.Tests
 
             try
             {
-                tcp.Close();
+                socket.Close();
             }
             catch (Exception)
             {
             }
         }
-
-        public void Dispose() => Disconnect();
     }
 }

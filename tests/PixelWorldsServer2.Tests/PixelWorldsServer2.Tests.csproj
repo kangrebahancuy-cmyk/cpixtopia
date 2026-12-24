@@ -15,13 +15,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\PixelWorldsServer2\PixelWorldsServer2.csproj" />
-    <!-- Overrides the transitive SQLitePCLRaw 2.1.11 that Microsoft.Data.Sqlite 10.0.0 pulls in.
-         That build bundles SQLite < 3.50.2 (CVE-2025-6965 / GHSA-2m69-gcr7-jv3q), which the SDK
-         reports as NU1903 and therefore fails a -warnaserror build. 2.1.12 is the first version
-         outside the affected range and stays on the same major version. -->
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
-    <!-- The console tests read pixelworlds.db directly after the server closed it. -->
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    <!-- The tests parse the wire packets with the same BSON implementation as the server. -->
+    <PackageReference Include="MongoDB.Bson" Version="3.14.2" />
   </ItemGroup>
 
 </Project>

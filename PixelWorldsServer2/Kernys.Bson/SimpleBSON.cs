@@ -518,18 +518,6 @@ namespace Kernys.Bson
 		{
 			return !(a == b);
 		}
-
-		// The comparison operators above are reference comparisons (unchanged behaviour), so
-		// Equals/GetHashCode have to stay consistent with them (CS0660/CS0661).
-		public override bool Equals(object obj)
-		{
-			return System.Object.ReferenceEquals(this, obj);
-		}
-
-		public override int GetHashCode()
-		{
-			return System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
-		}
 	}
 
 
@@ -655,7 +643,7 @@ namespace Kernys.Bson
 			mList.Clear();
 		}
 
-		public override bool Contains(BSONValue v)
+		public virtual bool Contains(BSONValue v)
 		{
 			return mList.Contains(v);
 		}

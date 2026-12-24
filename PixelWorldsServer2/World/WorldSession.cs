@@ -22,19 +22,13 @@ namespace PixelWorldsServer2.World
         public short SpawnPointX = 36, SpawnPointY = 24;
         public string WorldName = string.Empty;
         private WorldTile[,] tiles = null;
-        public int GetSizeX() => tiles == null ? 0 : tiles.GetUpperBound(0) + 1;
-        public int GetSizeY() => tiles == null ? 0 : tiles.GetUpperBound(1) + 1;
-
-        /// <summary>Upper bound for dropped items per world (protects the server from flooding).</summary>
-        public const int MaxCollectables = 4000;
+        public int GetSizeX() => tiles.GetUpperBound(0) + 1;
+        public int GetSizeY() => tiles.GetUpperBound(1) + 1;
 
         public uint OwnerID = 0;
         public List<Player> Players => players;
         public void AddPlayer(Player p)
         {
-            if (p == null)
-                return;
-
             if (HasPlayer(p) == -1)
                 players.Add(p);
 
@@ -63,9 +57,7 @@ namespace PixelWorldsServer2.World
 
         public void RemoveCollectable(int colID, Player toIgnore = null)
         {
-            if (!collectables.Remove(colID))
-                return;
-
+            collectables.Remove(colID);
             BSONObject bObj = new BSONObject("RC");
             bObj["CollectableID"] = colID;
 
@@ -85,12 +77,6 @@ namespace PixelWorldsServer2.World
 
         public void Drop(int id, int amt, double posX, double posY, int gem = -1)
         {
-            if (collectables.Count >= MaxCollectables)
-                return; // world is full of dropped items, ignore instead of growing forever
-
-            if (amt <= 0)
-                return;
-
             int cId = ++colID;
             BSONObject cObj = new BSONObject("nCo");
             cObj["CollectableID"] = cId;
@@ -135,30 +121,9 @@ namespace PixelWorldsServer2.World
                 return;
             }
 
-            Util.Log("Attempting to load world from file...");
-
-            try
-            {
-                Deserialize(Util.LZMAHelper.DecompressLZMA(File.ReadAllBytes(path)));
-                this.WorldName = worldName;
-            }
-            catch (Exception ex)
-            {
-                Util.LogError($"World file '{path}' is corrupted ({ex.Message}). The file is kept for recovery, a new world is generated.");
-
-                try
-                {
-                    string backup = path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
-                    File.Move(path, backup, true);
-                    Util.LogWarning($"Corrupted world file was moved to '{backup}'.");
-                }
-                catch (Exception moveError)
-                {
-                    Util.LogWarning("Could not move the corrupted world file: " + moveError.Message);
-                }
-
-                Generate(worldName);
-            }
+            Util.Log("Attempting to load world from DB...");
+            Deserialize(Util.LZMAHelper.DecompressLZMA(File.ReadAllBytes(path)));
+            this.WorldName = worldName;
         }
 
         public void Generate(string name)
@@ -173,81 +138,39 @@ namespace PixelWorldsServer2.World
 
         public void Save()
         {
-            if (string.IsNullOrEmpty(WorldName) || tiles == null)
-                return;
-
             string path = $"maps/{WorldName}.map";
-            string tempPath = path + ".tmp";
-
-            try
+            
+            using (MemoryStream ms = new MemoryStream())
             {
-                if (!Directory.Exists("maps"))
-                    Directory.CreateDirectory("maps");
+                ms.WriteByte(0x1); // version
+                ms.Write(BitConverter.GetBytes(OwnerID));
 
-                using (MemoryStream ms = new MemoryStream())
+                for (int y = 0; y < GetSizeY(); y++)
                 {
-                    ms.WriteByte(0x1); // version
-                    ms.Write(BitConverter.GetBytes(OwnerID));
-
-                    int sizeX = GetSizeX();
-                    int sizeY = GetSizeY();
-
-                    for (int y = 0; y < sizeY; y++)
+                    for (int x = 0; x < GetSizeX(); x++)
                     {
-                        for (int x = 0; x < sizeX; x++)
-                        {
-                            var tile = GetTile(x, y);
+                        var tile = GetTile(x, y);
 
-                            if (tile == null)
-                            {
-                                ms.Write(BitConverter.GetBytes((short)0));
-                                ms.Write(BitConverter.GetBytes((short)0));
-                                ms.Write(BitConverter.GetBytes((short)0));
-                                ms.Write(BitConverter.GetBytes((short)0));
-                                continue;
-                            }
-
-                            ms.Write(BitConverter.GetBytes(tile.fg.id));
-                            ms.Write(BitConverter.GetBytes(tile.bg.id));
-                            ms.Write(BitConverter.GetBytes(tile.water.id));
-                            ms.Write(BitConverter.GetBytes(tile.wire.id));
-                        }
+                        ms.Write(BitConverter.GetBytes(tile.fg.id));
+                        ms.Write(BitConverter.GetBytes(tile.bg.id));
+                        ms.Write(BitConverter.GetBytes(tile.water.id));
+                        ms.Write(BitConverter.GetBytes(tile.wire.id));
                     }
-
-                    Collectable[] dropped = collectables.Values.ToArray();
-
-                    ms.Write(BitConverter.GetBytes(dropped.Length));
-
-                    foreach (Collectable col in dropped)
-                    {
-                        ms.Write(BitConverter.GetBytes(col.item));
-                        ms.Write(BitConverter.GetBytes(col.amt));
-                        ms.Write(BitConverter.GetBytes(col.posX));
-                        ms.Write(BitConverter.GetBytes(col.posY));
-                        ms.Write(BitConverter.GetBytes(col.gemType));
-                    }
-
-                    File.WriteAllBytes(tempPath, Util.LZMAHelper.CompressLZMA(ms.ToArray()));
-
-                    // Atomic replace: a crash during the write can never destroy the old map.
-                    if (File.Exists(path))
-                        File.Move(tempPath, path, true);
-                    else
-                        File.Move(tempPath, path, false);
                 }
-            }
-            catch (Exception ex)
-            {
-                Util.LogError($"Could not save world '{WorldName}': {ex.Message}");
 
-                try
+                ms.Write(BitConverter.GetBytes(collectables.Values.Count));
+                for (int i = 0; i < collectables.Values.Count; i++)
                 {
-                    if (File.Exists(tempPath))
-                        File.Delete(tempPath);
+                    var col = collectables.ElementAt(i).Value;
+                    ms.Write(BitConverter.GetBytes(col.item));
+                    ms.Write(BitConverter.GetBytes(col.amt));
+                    ms.Write(BitConverter.GetBytes(col.posX));
+                    ms.Write(BitConverter.GetBytes(col.posY));
+                    ms.Write(BitConverter.GetBytes(col.gemType));
                 }
-                catch (Exception)
-                {
-                }
+
+                File.WriteAllBytes(path, Util.LZMAHelper.CompressLZMA(ms.ToArray()));
+                SpinWait.SpinUntil(() => Util.IsFileReady(path));
             }
         }
 
@@ -283,15 +206,6 @@ namespace PixelWorldsServer2.World
             return tiles[x, y];
         }
 
-        /// <summary>
-        /// Builds the world document that is compressed into "GWC".
-        ///
-        /// The key set, the key order and the value shapes are a transcription of the response of
-        /// the reference server (example/fix-critical=login -> Protocol/Packet/Response/
-        /// GetWorldResponse.cs). That client rejects anything else: with the older layout (no
-        /// "WorldSizeSettingsType", extra legacy rating keys, "Count" defaults instead of the
-        /// layout enum) it drops back to the loading screen as soon as the world arrives.
-        /// </summary>
         public BSONObject Serialize()
         {
             BSONObject wObj = new BSONObject();
@@ -316,7 +230,7 @@ namespace PixelWorldsServer2.World
                 int y = i / width;
 
                 if (x == SpawnPointX && y == SpawnPointY)
-                    tiles[x, y].fg.id = 110; // EntrancePortal, same tile the reference server uses
+                    tiles[x, y].fg.id = 110;
 
                 if (tiles[x, y].fg.id != 0) Buffer.BlockCopy(BitConverter.GetBytes(tiles[x, y].fg.id), 0, blockLayerData, pos, 2);
                 if (tiles[x, y].bg.id != 0) Buffer.BlockCopy(BitConverter.GetBytes(tiles[x, y].bg.id), 0, backgroundLayerData, pos, 2);
@@ -327,45 +241,22 @@ namespace PixelWorldsServer2.World
 
             wObj[MsgLabels.MessageID] = MsgLabels.Ident.GetWorld;
             wObj["World"] = WorldName;
-
-            // Values of the reference defaults: WorldLayoutType.Basic, LayerBackgroundType.
-            // ForestBackground, WeatherType.None, LightingType.None, WorldMusicIndex 0 and
-            // GravityMode.Normal. The client reads the enum value from "Count" (and "GM" for the
-            // gravity mode) - not from a plain integer, which is what the old code sent.
-            BSONObject wLayoutType = new BSONObject();
-            wLayoutType["Count"] = 0;
-            BSONObject wBackgroundType = new BSONObject();
-            wBackgroundType["Count"] = 0;
-            BSONObject wWeatherType = new BSONObject();
-            wWeatherType["Count"] = 0;
-            BSONObject wLightingType = new BSONObject();
-            wLightingType["Count"] = 0;
-            BSONObject wMusicIndex = new BSONObject();
-            wMusicIndex["Count"] = 0;
-            BSONObject wGravityMode = new BSONObject();
-            wGravityMode["GM"] = 0;
-
-            BSONObject wStartPoint = new BSONObject();
-            wStartPoint["x"] = (int)SpawnPointX;
-            wStartPoint["y"] = (int)SpawnPointY;
-
-            BSONObject wSizeSettings = new BSONObject();
-            wSizeSettings["WorldSizeX"] = width;
-            wSizeSettings["WorldSizeY"] = height;
-
-            wObj["WorldLayoutType"] = wLayoutType;
-            wObj["WorldBackgroundType"] = wBackgroundType;
-            wObj["WorldWeatherType"] = wWeatherType;
-            wObj["WorldLightingType"] = wLightingType;
-            wObj["WorldMusicIndex"] = wMusicIndex;
-            wObj["WorldGravityMode"] = wGravityMode;
-            wObj["WorldStartPoint"] = wStartPoint;
-            wObj["WorldSizeSettingsType"] = wSizeSettings;
-
             wObj["BlockLayer"] = blockLayerData;
             wObj["BackgroundLayer"] = backgroundLayerData;
             wObj["WaterLayer"] = waterLayerData;
             wObj["WiringLayer"] = wiringLayerData;
+
+            BSONObject cObj = new BSONObject();
+            cObj["Count"] = collectables.Values.Count;
+
+            for (int i = 0; i < collectables.Values.Count; i++)
+            {
+                var col = collectables.ElementAt(i).Value.GetAsBSON();
+                var kv = collectables.ElementAt(i);
+
+                col["CollectableID"] = kv.Key;
+                cObj[$"C{i}"] = col;
+            }
 
             List<int>[] layerHits = new List<int>[4];
             for (int j = 0; j < layerHits.Length; j++)
@@ -389,40 +280,61 @@ namespace PixelWorldsServer2.World
             wObj["BlockLayerHitBuffers"] = layerHitBuffers[0];
             wObj["BackgroundLayerHitBuffers"] = layerHitBuffers[1];
             wObj["WaterLayerHitBuffers"] = layerHitBuffers[2];
-            wObj["WiringLayerHitBuffers"] = layerHitBuffers[3];
+            wObj["WiringLayerHits"] = layerHitBuffers[3];
 
-            BSONObject cObj = new BSONObject();
-            cObj["Count"] = collectables.Count;
+            // change to template null count for optimization soon...
+            BSONObject wLayoutType = new BSONObject();
+            wLayoutType["Count"] = 0;
+            BSONObject wBackgroundType = new BSONObject();
+            wBackgroundType["Count"] = 0;
+            BSONObject wMusicSettings = new BSONObject();
+            wMusicSettings["Count"] = 0;
 
-            foreach (var kv in collectables)
-            {
-                BSONObject col = kv.Value.GetAsBSON();
-                col["CollectableID"] = kv.Key;
-                cObj[$"C{kv.Key}"] = col;
-            }
+            BSONObject wStartPoint = new BSONObject();
+            wStartPoint["x"] = (int)SpawnPointX; wStartPoint["y"] = (int)SpawnPointY;
 
-            wObj["Collectables"] = cObj;
+            BSONObject wSizeSettings = new BSONObject();
+            wSizeSettings["WorldSizeX"] = width; wSizeSettings["WorldSizeY"] = height;
+            BSONObject wGravityMode = new BSONObject();
+            wGravityMode["Count"] = 0;
+            BSONObject wRatings = new BSONObject();
+            wRatings["Count"] = 0;
+            BSONObject wRaceScores = new BSONObject();
+            wRaceScores["Count"] = 0;
+            BSONObject wLightingType = new BSONObject();
+            wLightingType["Count"] = 0;
 
-            BSONObject wRandomEvents = new BSONObject();
-            wRandomEvents["Count"] = 0;
-            wObj["WorldRandomEvents"] = wRandomEvents;
 
-            // "W x y" entries in the reference implementation; empty documents when the world has
-            // no seeds and no world items.
-            wObj["PlantedSeeds"] = new BSONObject();
+            wObj["WorldLayoutType"] = wLayoutType;
+            wObj["WorldBackgroundType"] = wBackgroundType;
+            wObj["WorldMusicIndex"] = wMusicSettings;
+            wObj["WorldStartPoint"] = wStartPoint;
+            wObj["WorldItemId"] = 0;
+            wObj["WorldSizeSettings"] = wSizeSettings;
+            //wObj["WorldGravityMode"] = wGravityMode;
+            wObj["WorldRatingsKey"] = wRatings;
+            wObj["WorldItemId"] = 1;
+            wObj["InventoryId"] = 1;
+            wObj["RatingBoardCountKey"] = 0;
+            wObj["QuestStarterItemSummerCountKey"] = 0;
+            wObj["WorldRaceScoresKey"] = wRaceScores;
+            wObj["WorldTagKey"] = 0;
+            wObj["PlayerMaxDeathsCountKey"] = 0;
+            wObj["RatingBoardDateTimeKey"] = DateTimeOffset.UtcNow.Date;
+            wObj["WorldLightingType"] = wLightingType;
+            wObj["WorldWeatherType"] = wLightingType;
             wObj["WorldItems"] = new BSONObject();
 
-            wObj["InventoryId"] = colID;
-            wObj["WorldItemId"] = 0;
+            BSONObject pObj = new BSONObject();
+
+            wObj["PlantedSeeds"] = pObj;
+            wObj["Collectables"] = cObj;
 
             return wObj;
         }
 
         public void Deserialize(byte[] binary)
         {
-            if (binary == null || binary.Length < 5)
-                throw new InvalidDataException("World file is too short.");
-
             // load binary from file
             tiles = new WorldTile[80, 60]; // only this dimension is supported anyways
             for (int i = 0; i < tiles.GetLength(1); i++)
@@ -458,28 +370,7 @@ namespace PixelWorldsServer2.World
                 }
             }
 
-            int dropCount = 0;
-
-            // Save() always wrote the drop count as Int32; older readers consumed Int16 and
-            // then skipped 4 bytes, which only worked by accident. Read it as Int32 (the
-            // stored format) and validate it against the remaining file size.
-            if (pos + 4 <= binary.Length)
-            {
-                dropCount = BitConverter.ToInt32(binary, pos);
-                pos += 4;
-            }
-
-            if (dropCount < 0)
-                dropCount = 0;
-
-            int maxDrops = (binary.Length - pos) / 22;
-
-            if (dropCount > maxDrops)
-            {
-                Util.LogWarning($"World file contains {dropCount} drops but only {maxDrops} fit into the file - ignoring the rest.");
-                dropCount = maxDrops;
-            }
-
+            int dropCount = BitConverter.ToInt16(binary, pos); pos += 4;
             for (int i = 0; i < dropCount; i++)
             {
                 Collectable c = new Collectable();
@@ -493,5 +384,9 @@ namespace PixelWorldsServer2.World
             }
         }
 
+        ~WorldSession()
+        {
+
+        }
     }
 }
