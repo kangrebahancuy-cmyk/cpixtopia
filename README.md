@@ -1,46 +1,37 @@
-# Pixel Worlds Server
-The first ever open-sourced Pixel Worlds Server, made in C# 6.0, provides the basic features of the game in well-structured, organized, reliable, and fast code.
+# PixelWorldsServer2
+First ever Pixel Worlds Private Server (Can be validated by the date this repo was created),
+[Also this is the second version of PWPS, refer to github.com/playingoDEERUX/PixelWorldsServer for V1 which was released way earlier and has less features than this]
 
-## Dependencies
-The server uses [MongoDB](https://www.mongodb.com/) as its database, dependency injection code design, [log4net](https://logging.apache.org/log4net/) as its logging, and [7zip](https://github.com/adoconnection/SevenZipExtractor) for [lzma](https://7-zip.org/sdk.html) compression.
+Features:
 
-## Building The Project (Docker)
-```console
-$ git clone https://github.com/zKevz/Pixel-Worlds-Server
-$ docker build -t pixel-worlds-server -f Dockerfile .
-$ docker run pixel-worlds-server
-```
-
-## Building The Project (Manual)
-1. Make sure to have [.NET 6.0](https://dotnet.microsoft.com/en-us/download/dotnet/6.0) and [MongoDB](https://www.mongodb.com/docs/manual/installation/) installed
-2. Compile the project
-3. If you are compiling from the command line, you need to copy the `PixelWorldsServerPixelWorldsServer.Server\Data` directory into the executable directory. If you are using an IDE such as Visual Studio, those files will be automatically copied to the executable directory, so you don't need to do it manually.
-
-## Game Features
-- Basic account with name aswell
-- Tutorial
-- Worlds
-- Putting blocks/backgrounds
-- Breaking blocks/backgrounds
 - Multiplayer
-- Collectables
-- Randomized collectables that is 1:1 in the real server
-- Seeds
-- Splicing seeds
-- World chat message
-- Equip / unequip clothes
+- Breaking/Placing Blocks/Water/Gates + Damaging them
+- Registration System
+- Chatting
+- Wearing Clothes
+- Collecting/Collectables & Dropped items
+- Worlds
+- Broadcasting Global Message
+- Saving/Loading players/worlds from SQLite & file (You will need 'maps' folder in location of server executable, world files are saved as .map)
+- NOTE: The Player & World session managers keeps players in memory before flushing them to DB, even if a player goes offline - it takes some time for a player session to be unloaded.
+- Shop working with almost all packs
+- Basic Lock System with ownership
+- Proper Ticking System and message handling just like in real PW so that the PW Client never dies or gets disconnected randomly
+- Getting free items via /give and /find
+- Proper TCP Server with Timeout Handling (within my own FeatherNet TCP wrapper)
+- Easy management
+- Respawning to Spawn Entrance
+- Multithreading (server itself is single-threaded, but sending packets, player sessions and performing most operations on the server itself is thread-safe)
+- Proper Admin Console (can type in commands into the console and do something, for example 'getinfo (username)' to also grab userID and additional infos about the user or e.g 'givegems (userid) (amount)')
+- Logger Thread
+- Integrated/Embedded Discord Bot
+- Proper Session Management
+- Proper message framing to handle packets beyond 64KB if ever needed (within my own FeatherNet TCP wrapper)
+- Many more
+- Stable: This server is able to handle hundreds of players and hasn't unexpectedly crashed or was ever frozen at all.
 
-## Contributors
-[I](https://github.com/zKevz) am the only one who contributes to this project currently. If you want to contribute, feel free to make pull request or issues. Any help is appreciated.
+Fast & Reliable Code: Uses SQLite as backend for Database Management.
+Have fun with this, I won't maintain this anymore since I've quit.
 
-## Notable People
-These people below are the ones who are helping me discover things. Shoutout:
-- [Dark](https://github.com/NotDark)
-- [iProgramInCpp](https://github.com/iProgramMC)
-
-## License
-The server uses [GPL3](https://www.gnu.org/licenses/gpl-3.0.html) as its license.
-
-## Help
-If you encounter an issue and is seeking for help, please join this discord server with the link below:
-https://discord.gg/J4qbskMfM3
+NOTE: **You need player.dat and items.txt in the same location as server executable to host this.**
+This project uses .NET Core so it is crossplatform for both Windows & Linux.
