@@ -8,8 +8,9 @@
 port|10001
 
 # Protocol version answered to the client "VChk" packet.
-# The Pixel Worlds v103 client expects 92 - do not change this unless you know why.
-gameversion|92
+# Protocol version answered to the client's VChk packet.
+# 103 = Pixel Worlds v103 client (same value as example/Pixel-Worlds-Server-main).
+gameversion|103
 
 # Maximum amount of simultaneously logged in players.
 maxplayers|200

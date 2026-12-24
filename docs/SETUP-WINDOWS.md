@@ -1,0 +1,335 @@
+# Tutorial setup di Windows — PixelWorldsServer2 (.NET 10, client v103)
+
+Panduan langkah demi langkah menjalankan server ini di **Windows 10/11 64-bit**, dari nol sampai
+client bisa login. Ditulis untuk client yang sama dengan repo referensi
+`example/Pixel-Worlds-Server-main`, yaitu **Pixel Worlds v103**.
+
+> Kalau client Anda bukan v103, ubah nilai `gameversion` di `config.txt` (lihat bagian 5).
+> Server ini menjawab paket `VChk` dengan angka tersebut, jadi harus sama dengan versi client.
+
+---
+
+## 1. Prasyarat
+
+| Kebutuhan | Keterangan |
+| --- | --- |
+| Windows 10/11 64-bit | Windows Server 2019+ juga bisa |
+| **.NET 10 SDK** | wajib (bukan hanya runtime, karena kita build dari source) |
+| Git (opsional) | untuk `git clone`; kalau tidak ada, download ZIP |
+| Client Pixel Worlds **v103** | versi yang support `example/Pixel-Worlds-Server-main` |
+| Akses jaringan | port 10001 (TCP) harus bisa diakses client |
+
+Disk yang dibutuhkan: sekitar 300 MB (SDK) + 20 MB (source + database).
+
+---
+
+## 2. Install .NET 10 SDK
+
+**Cara cepat (winget, Windows 10 1809+ / Windows 11):**
+
+```bat
+winget install --id Microsoft.DotNet.SDK.10 -e
+```
+
+**Cara manual:** buka <https://dotnet.microsoft.com/download/dotnet/10.0>, pilih
+**SDK x64** untuk Windows, jalankan installer, lalu **tutup dan buka ulang** terminal.
+
+**Verifikasi** (buka `cmd` atau PowerShell baru):
+
+```bat
+dotnet --version
+```
+
+Harus mencetak `10.x.x`. Kalau muncul "dotnet is not recognized", PATH belum ter-refresh —
+restart terminal atau restart Windows.
+
+> Alternatif: install **Visual Studio 2022** dengan workload *.NET desktop development* — SDK-nya
+> ikut terpasang.
+
+---
+
+## 3. Ambil source code
+
+**Dengan Git:**
+
+```bat
+cd C:\
+mkdir PWServer
+cd PWServer
+git clone https://github.com/kangrebahancuy-cmyk/cpixtopia.git
+cd cpixtopia
+```
+
+**Tanpa Git:** download ZIP repo → extract ke `C:\PWServer\cpixtopia`.
+Hindari folder yang mengandung karakter aneh atau OneDrive-sync (bisa mengunci file database).
+
+Struktur folder yang penting:
+
+```
+cpixtopia\
+├─ items.txt               (wajib, sudah ada di repo)
+├─ player.dat              (wajib, sudah ada di repo)
+├─ config.example.txt      (contoh konfigurasi)
+├─ PixelWorldsServer2\     (source server)
+├─ tests\                  (test suite)
+├─ scripts\                (build.sh/run.sh/test.sh + versi .bat untuk Windows)
+└─ docs\                   (dokumentasi)
+```
+
+Folder `maps\` dan file `pixelworlds.db` **dibuat otomatis** saat server pertama kali jalan.
+
+---
+
+## 4. Build (Release, tanpa warning)
+
+Dari folder repo:
+
+```bat
+scripts\build.bat
+```
+
+Atau manual:
+
+```bat
+dotnet restore PixelWorldsServer2.sln
+dotnet build PixelWorldsServer2.sln -c Release --no-restore -warnaserror
+```
+
+Kalau berhasil, akan ada:
+
+```
+PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe
+```
+
+Jalankan test suite (opsional tapi disarankan):
+
+```bat
+scripts\test.bat
+scripts\test.bat /pay      (hanya test yang namanya mengandung "/pay")
+```
+
+---
+
+## 5. Konfigurasi `config.txt`
+
+Copy contohnya sekali:
+
+```bat
+copy config.example.txt config.txt
+```
+
+Isi default dan artinya:
+
+```ini
+port|10001                 # port TCP server (default 10001)
+gameversion|103            # HARUS sama dengan versi client (v103 → 103)
+maxplayers|200
+autosave_seconds|60        # simpan otomatis tiap 60 detik
+max_queued_events|256      # batas antrian event per player
+enable_discord_bot|false
+discord_token|
+enable_beta_message|true
+```
+
+Kalau `config.txt` tidak ada, server membuatnya otomatis dengan nilai default di atas.
+Port bisa juga dioverride saat start: `scripts\run.bat --port 10002`.
+
+---
+
+## 6. Jalankan server
+
+Dari folder repo:
+
+```bat
+scripts\run.bat
+```
+
+Manual:
+
+```bat
+dotnet run --project PixelWorldsServer2\PixelWorldsServer2.csproj -c Release -- --root "%CD%"
+```
+
+Atau langsung dari hasil build (tidak perlu SDK lagi):
+
+```bat
+cd PixelWorldsServer2\bin\Release\net10.0
+PixelWorldsServer2.exe --root C:\PWServer\cpixtopia
+```
+
+Kalau startup berhasil, console akan menampilkan konfigurasi, versi, dan:
+
+```
+Server listening on port 10001 (protocol version 103).
+```
+
+**Hentikan server** dengan `Ctrl+C` atau ketik `stop` di console. Shutdown berurutan: stop listener
+→ stop game loop → selesaikan event → simpan semua player & world → tutup database. Jangan menutup
+jendela console dengan tombol X kalau masih ada pemain online (data akan disimpan pada autosave
+terakhir, tapi shutdown rapi lebih aman).
+
+---
+
+## 7. Windows Firewall & akses dari luar
+
+Saat pertama kali server bind port, Windows biasanya menampilkan dialog Firewall — pilih
+**Allow access** untuk **Private networks** (dan Public kalau perlu).
+
+Kalau dialog tidak muncul, tambahkan rule manual (jalankan **Command Prompt as Administrator**):
+
+```bat
+netsh advfirewall firewall add rule name="PixelWorldsServer2 10001" dir=in action=allow protocol=TCP localport=10001
+```
+
+Cek port benar-benar listen:
+
+```bat
+netstat -ano | findstr :10001
+```
+
+Kalau ingin diakses dari internet, forward TCP 10001 di router ke IP LAN komputer ini
+(IP lokal: `ipconfig`). Untuk publik biasanya perlu port lain / VPS — ingat buka juga di firewall
+VPS.
+
+---
+
+## 8. Menyambungkan client v103
+
+1. Pastikan client yang dipakai adalah **Pixel Worlds v103** (client yang sama dengan yang
+   support `example/Pixel-Worlds-Server-main`).
+2. Di client, arahkan server ke **IP komputer server** dan **port 10001**.
+   - Satu komputer: `127.0.0.1` (atau IP LAN, mis. `192.168.1.10`).
+   - Client Android di Wi-Fi yang sama: pakai IP LAN komputer server.
+3. Login. Alur yang diharapkan di console:
+
+```
+[LOG] Version check from 192.168.1.20 (answered 103).
+[LOG] Player 'SUBJECT_XXXXXXXX' (ID 1) logged in from 192.168.1.20.
+[LOG] Player with userID: 1 is trying to join world 'TUTORIAL2' ...
+```
+
+### Catatan penting soal login (v103)
+
+Ada dua gaya login yang **dua-duanya didukung** server ini:
+
+| Gaya client | Yang dikirim client | Yang dilakukan server |
+| --- | --- | --- |
+| Client dengan Cognito (client asli / tidak dipatch) | `CoID` + `Tk` | lookup/daftar akun berdasarkan Cognito ID |
+| Client seperti contoh di `example/Pixel-Worlds-Server-main` (tanpa Cognito) | hanya `Tk` (token) | server menerbitkan token lewat paket `LoginTokenUpdate` (24 karakter), client menyimpannya dan mengirim balik di login berikutnya |
+
+Kalau client berhenti di layar loading **sebelum** sampai ke server (mis. gagal Cognito di sisi
+client), itu masalah client/patch, bukan server — cek log server: kalau tidak ada baris
+`Version check` sama sekali, paket client tidak pernah sampai.
+
+---
+
+## 9. Admin console (di jendela server)
+
+Ketik langsung di console server, lalu Enter:
+
+```
+help
+list
+getinfo Subject_ABCD1234
+givegems Subject_ABCD1234 500
+setgems Subject_ABCD1234 100
+setrank Subject_ABCD1234 admin        (player|moderator|influencer|admin)
+worlds
+save
+stop
+```
+
+Command admin **hanya** ada di console server, tidak bisa dipakai dari chat in-game.
+
+---
+
+## 10. Command chat player (in-game)
+
+```
+/help
+/item <id>
+/find <kata...>
+/register <nama> <password>
+/login <nama> <password>
+/gm <pesan>            (biaya 100 gems)
+/spin
+/pay <nama> <jumlah>   (minimal 50, maksimal 9.999.999)
+/clearinv
+```
+
+`/seed` **tidak diimplementasikan** (tidak ada implementasi yang bisa diverifikasi di repo asli
+maupun repo referensi) — lihat `docs/FINAL-REPORT.md`.
+
+---
+
+## 11. Menjalankan 24/7 (opsional)
+
+**Cara paling mudah:** buat file `start-server.bat` di `C:\PWServer`:
+
+```bat
+@echo off
+cd /d C:\PWServer\cpixtopia
+PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe --root "C:\PWServer\cpixtopia" >> server.log 2>&1
+```
+
+lalu jadwalkan lewat **Task Scheduler** → *Create Task* → trigger *At startup* → action
+*Start a program* → pilih `start-server.bat` → centang **Run whether user is logged on or not**.
+
+**Sebagai service Windows:** gunakan [NSSM](https://nssm.cc/):
+
+```bat
+nssm install PixelWorldsServer2 "C:\PWServer\cpixtopia\PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe"
+nssm set PixelWorldsServer2 AppParameters "--root C:\PWServer\cpixtopia"
+nssm set PixelWorldsServer2 AppDirectory "C:\PWServer\cpixtopia"
+nssm start PixelWorldsServer2
+```
+
+**Backup:** cukup copy `pixelworlds.db` + folder `maps\` (hentikan server dulu, atau gunakan
+command `save` lalu copy). Semua data player (gems, bytecoins, rank, inventory, password) ada di
+`pixelworlds.db`; world ada di `maps\*.map`.
+
+---
+
+## 12. Troubleshooting
+
+| Gejala | Penyebab & solusi |
+| --- | --- |
+| `'dotnet' is not recognized` | SDK belum terpasang atau PATH belum refresh → install .NET 10 SDK, buka terminal baru |
+| `error NETSDK1045: ... does not support targeting .NET 10.0` | SDK yang terpasang lebih lama → `dotnet --list-sdks`, install SDK 10 |
+| `NU1301` / restore gagal | tidak ada internet atau proxy memblokir NuGet → coba `dotnet nuget list source`, sementara pakai jaringan lain |
+| Console: **port 10001 sudah dipakai** dan proses langsung **exit code 1** | port dipakai proses lain → `netstat -ano | findstr :10001` lalu `taskkill /PID <pid> /F`, atau jalankan `scripts\run.bat --port 10002` (dan arahkan client ke port itu) |
+| Client "connecting..." terus, log server kosong | firewall / port forward / IP salah; cek `netstat -ano | findstr :10001` dan rule firewall |
+| Client menampilkan "update required"/"versi tidak didukung" | `gameversion` di `config.txt` tidak sama dengan versi client → set `103` (atau sesuai client), restart |
+| Client stuck setelah login, tidak masuk lobby | client gagal di tahap Cognito (sisi client), atau client bukan v103 → pakai client yang sama dengan `example/Pixel-Worlds-Server-main` |
+| `Could not open the SQLite database` | folder read-only / file DB terkunci antivirus atau OneDrive → pindahkan folder ke `C:\PWServer` di luar OneDrive |
+| `player.dat has no pD document` (warning) | `player.dat` tidak ada/rusak → pastikan file asli dari repo ada di folder `--root` |
+| World tidak bisa dibuka / kosong | folder `maps\` tidak bisa ditulis → cek izin folder; file rusak otomatis di-rename `.corrupt` dan world dibuat ulang |
+| Console berantakan / karakter aneh | jalankan `chcp 65001` sebelum start (UTF-8) |
+| Server mati sendiri | cek `server.log`/console untuk exception; laporkan dengan log lengkap |
+
+---
+
+## 13. Update server
+
+```bat
+cd C:\PWServer\cpixtopia
+git pull
+scripts\build.bat
+```
+
+Database dan world **tidak** perlu dimigrasi: format `players` (SQLite) dan file `maps\*.map`
+tidak berubah pada migrasi .NET 10 ini.
+
+---
+
+## 14. Ringkasan command cepat
+
+| Tugas | Command |
+| --- | --- |
+| Build Release | `scripts\build.bat` |
+| Jalankan test | `scripts\test.bat` |
+| Jalankan server | `scripts\run.bat` |
+| Jalankan di port lain | `scripts\run.bat --port 10002` |
+| Jalankan dari hasil build | `PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe --root C:\PWServer\cpixtopia` |
+| Cek port | `netstat -ano | findstr :10001` |
+| Stop rapi | `Ctrl+C` atau `stop` di console |

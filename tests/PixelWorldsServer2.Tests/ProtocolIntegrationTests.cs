@@ -31,6 +31,8 @@ namespace PixelWorldsServer2.Tests
             tests.Add(new TestCase("integration/restart keeps gems and inventory", RestartKeepsData));
             tests.Add(new TestCase("integration/port in use fails with a clear error", PortInUseFails));
             tests.Add(new TestCase("integration/invalid commands do not crash the server", InvalidInputs));
+            tests.Add(new TestCase("integration/GPd answers the v103 field set", PlayerDataFields));
+            tests.Add(new TestCase("integration/token login without Cognito (reference v103 client)", TokenLoginFlow));
         }
 
         // ------------------------------------------------------------------ helpers
@@ -71,7 +73,7 @@ namespace PixelWorldsServer2.Tests
                 {
                     BSONObject vchk = client.VersionCheck();
                     Check.NotNull(vchk, "the server has to answer VChk");
-                    Check.Equal(ServerConfig.DefaultProtocolVersion, BsonHelper.GetInt(vchk, "VN", -1), "protocol version (v103 expects 92)");
+                    Check.Equal(ServerConfig.DefaultProtocolVersion, BsonHelper.GetInt(vchk, "VN", -1), "protocol version (v103 expects 103)");
 
                     BSONObject login = client.Login();
                     Check.True(client.UserID > 0, "a user id has to be assigned");
@@ -524,6 +526,98 @@ namespace PixelWorldsServer2.Tests
                 // The server has to stay alive and responsive after all that.
                 Check.NotNull(client.Chat("/help"), "the server still answers after invalid input");
                 Check.True(harness.Server.GetPlayersIngameCount() >= 1, "the player is still online");
+            }
+        }
+
+        /// <summary>
+        /// The v103 client reads these fields. Every key below is also sent by the reference v103
+        /// server (example/Pixel-Worlds-Server-main), so it has to be present here too.
+        /// </summary>
+        private static void PlayerDataFields()
+        {
+            using (ServerHarness harness = ServerHarness.Start())
+            {
+                using (TestClient client = new TestClient(harness.Port))
+                {
+                    client.VersionCheck();
+                    BSONObject login = client.Login();
+
+                    foreach (string key in new string[] { "ID", "U", "UN", "rUN", "pD", "Email", "EmailVerified", "WN", "BPl", "NV", "WV", "Wo" })
+                        Check.True(BsonHelper.Has(login, key), $"the GPd answer contains '{key}'");
+
+                    Check.Equal("GPd", BsonHelper.GetString(login, "ID", string.Empty), "the answer keeps the GPd id");
+
+                    BSONObject pd = LoginPayload(login);
+
+                    string[] required =
+                    {
+                        "UN", "tutorialState", "cameraZoomLevel", "cZv", "gems", "bcs", "slots", "inv", "invData",
+                        "belt1", "spots", "fam", "pCosT", "pCosET", "famName", "isFamMaxLvl", "faceAnim", "skin",
+                        "gender", "statistics", "accountAge", "countryCode", "VIPendTime", "nameChangeCounter",
+                        "experienceAmount", "xpAmount", "playerAdminStatusKey", "showLocation", "showOnlineStatus",
+                        "gV", "pEffs", "playerAmounts", "instructionStates", "achievementCurrentValues",
+                        "achievementsCompletedStates", "achievementRewardsClaimed", "questListCountKey",
+                        "questCurrentIDKey", "questCurrentPhaseKey", "faceExpressionListIDKey",
+                        "boughtExpressionsListKey", "alreadyBoughtOneTimeItems", "dailyQuestNextAvailListKey",
+                        "previousThreeDailyQuestIdsKey", "tutorialQuestCompleteState", "Tutorial1currentStep",
+                        "Tutorial2currentStep", "Tutorial5currentStep", "Tutorial11currentStep",
+                        "Tutorial5InventorySizeKey", "Tutorial8questVisitedWorldsListKey",
+                        "Tutorial9questVisitedWorldsListKey", "tutorialIDListKey", "limitedOffersKey",
+                        "limitedOffersUsedKey", "starter", "cGFee", "cGBee", "ftueSoldItemIDsKey", "skinBO"
+                    };
+
+                    foreach (string key in required)
+                        Check.True(BsonHelper.Has(pd, key), $"the pD payload contains '{key}'");
+
+                    Check.True(BsonHelper.GetInt(pd, "gems", -1) >= 0, "gems are part of pD");
+                    Check.True(BsonHelper.GetInt(pd, "slots", 0) > 0, "slots are part of pD");
+                    Check.NotNull(BsonHelper.GetBinary(pd, "inv"), "the inventory blob is part of pD");
+                }
+            }
+        }
+
+        /// <summary>
+        /// The reference v103 client (example/Pixel-Worlds-Server-main) does not use Amazon
+        /// Cognito: the server issues the token on the first logon and the client sends it back.
+        /// </summary>
+        private static void TokenLoginFlow()
+        {
+            using (ServerHarness harness = ServerHarness.Start())
+            {
+                uint firstUserID;
+                string userName;
+                string token;
+
+                using (TestClient client = new TestClient(harness.Port, string.Empty, string.Empty))
+                {
+                    client.VersionCheck();
+
+                    token = client.LoginWithToken(string.Empty);
+
+                    Check.NotNull(token, "the server issues a login token for a client without Cognito");
+                    Check.Equal(24, token.Length, "the issued token has the length the v103 client uses");
+                    Check.True(client.UserID > 0, "a user id is assigned");
+                    Check.Contains(client.Name, "Subject_", "a new token account gets a Subject_ name");
+
+                    firstUserID = client.UserID;
+                    userName = client.Name;
+
+                    Check.Contains(client.Chat("/item 1"), "Given", "the account works right after the token login");
+                }
+
+                using (TestClient again = new TestClient(harness.Port, string.Empty, string.Empty))
+                {
+                    again.VersionCheck();
+
+                    string issuedAgain = again.LoginWithToken(token);
+
+                    Check.True(issuedAgain == null, "a known token is not replaced");
+                    Check.Equal(firstUserID, again.UserID, "the token maps to the same account");
+                    Check.Equal(userName, again.Name, "the account keeps its name");
+
+                    Check.Equal(token, Db.Text(harness.Server, "SELECT Token FROM players WHERE ID=@ID", ("@ID", (long)firstUserID)),
+                        "the token stays in the database");
+                }
             }
         }
     }

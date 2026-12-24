@@ -3,6 +3,11 @@
 First ever Pixel Worlds Private Server (Can be validated by the date this repo was created),
 [Also this is the second version of PWPS, refer to github.com/playingoDEERUX/PixelWorldsServer for V1 which was released way earlier and has less features than this]
 
+> **Client version:** server menjawab `VChk` dengan `VN = 103` (default `gameversion` di
+> `config.txt`), sama dengan repo referensi `example/Pixel-Worlds-Server-main`. Login dengan
+> Cognito maupun dengan token server (`LoginTokenUpdate`, gaya client di folder `example/`)
+> dua-duanya didukung. Panduan Windows: [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md).
+>
 > **Status migrasi (.NET 10 / client v103):** source sudah dimigrasikan dan diperbaiki, **tetapi
 > belum pernah di-build atau dijalankan** di lingkungan tempat perubahan ini dibuat (tidak ada
 > .NET SDK). Baca [`docs/FINAL-REPORT.md`](docs/FINAL-REPORT.md) untuk status per persyaratan
@@ -17,6 +22,17 @@ First ever Pixel Worlds Private Server (Can be validated by the date this repo w
 
 ## Build & run
 
+**Windows** (lihat tutorial lengkap di [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md)):
+
+```bat
+scripts\build.bat
+scripts\run.bat
+scripts\run.bat --port 10002
+scripts\test.bat
+```
+
+**Linux / macOS:**
+
 ```bash
 ./scripts/build.sh                  # restore + Release build, warning = error
 ./scripts/run.sh                    # pakai config.txt (default port 10001)
@@ -30,7 +46,7 @@ First ever Pixel Worlds Private Server (Can be validated by the date this repo w
 
 ```ini
 port=10001
-gameversion=92
+gameversion=103
 maxplayers=200
 autosave_seconds=60
 max_queued_events=256

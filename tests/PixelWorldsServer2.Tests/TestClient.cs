@@ -205,25 +205,68 @@ namespace PixelWorldsServer2.Tests
             if (cogToken != null)
                 CogToken = cogToken;
 
-            BSONObject gpd = new BSONObject("GPd");
-            gpd["CoID"] = CogID;
-            gpd["Tk"] = CogToken;
-
-            Send(gpd);
+            Send(BuildPlayerDataRequest());
 
             BSONObject response = WaitFor(null, m => BsonHelper.Has(m, "pD"), timeoutMs);
 
             if (response == null)
                 throw new InvalidOperationException("The server did not answer the login (GPd) request.");
 
+            ApplyLoginResponse(response);
+
+            return response;
+        }
+
+        /// <summary>
+        /// Login exactly like the v103 client of the reference server: no Cognito id, only the
+        /// login token. The first login has an empty token and the server answers with
+        /// "LoginTokenUpdate"; every following login sends that token back.
+        /// Returns the token the server issued (null when a known token was reused).
+        /// </summary>
+        public string LoginWithToken(string token, int timeoutMs = 8000)
+        {
+            CogID = string.Empty;
+            CogToken = token ?? string.Empty;
+
+            Send(BuildPlayerDataRequest());
+
+            string issued = null;
+            BSONObject tokenUpdate = WaitFor("LoginTokenUpdate", 3000);
+
+            if (tokenUpdate != null)
+            {
+                issued = BsonHelper.GetString(tokenUpdate, "Tk", string.Empty);
+
+                if (issued != null && issued.Length > 0)
+                    CogToken = issued;
+            }
+
+            BSONObject response = WaitFor(null, m => BsonHelper.Has(m, "pD"), timeoutMs);
+
+            if (response == null)
+                throw new InvalidOperationException("The server did not answer the login (GPd) request.");
+
+            ApplyLoginResponse(response);
+
+            return issued;
+        }
+
+        private BSONObject BuildPlayerDataRequest()
+        {
+            BSONObject gpd = new BSONObject("GPd");
+            gpd["CoID"] = CogID;
+            gpd["Tk"] = CogToken;
+            return gpd;
+        }
+
+        private void ApplyLoginResponse(BSONObject response)
+        {
             string userIDHex = BsonHelper.GetString(response, "U", string.Empty);
 
             if (userIDHex.Length > 0)
                 UserID = uint.Parse(userIDHex, System.Globalization.NumberStyles.HexNumber);
 
             Name = BsonHelper.GetString(response, "rUN", string.Empty);
-
-            return response;
         }
 
         public bool JoinWorld(string worldName, int timeoutMs = 8000)

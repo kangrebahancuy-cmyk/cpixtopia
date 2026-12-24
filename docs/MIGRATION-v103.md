@@ -66,12 +66,18 @@ PixelWorldsServer2/
 
 ## 3. Protokol v103 — apa yang dipertahankan
 
+**Versi client: 103.** Nilai `VN` yang dijawab ke `VChk` sekarang default **103** (`gameversion` di
+`config.txt`), sama dengan repo referensi `example/Pixel-Worlds-Server-main`
+(`VersionNumber = 103`) dan sama dengan client yang dipakai user. Sebelumnya nilai ini 92.
+Kalau client lain dipakai, nilai ini bisa diubah tanpa rebuild.
+
 Tidak ada paket baru, tidak ada perubahan urutan field. Identifier dan field yang dipakai:
 
 | Paket masuk | Jawaban | Catatan |
 | --- | --- | --- |
 | `VChk` (`Ver`) | `VN` (`V`) | `DefaultProtocolVersion` dibalas apa adanya |
-| `GPd` | `pD` | berisi `inv` (byte[]), `slots`, `UN`, gems, bytecoins, rank |
+| `GPd` | `LoginTokenUpdate` (bila perlu) + `GPd` | login Cognito **atau** login token; lihat §3a |
+| `GPd` → balasan | `pD` | dokumen pemain lengkap untuk v103, lihat §3b |
 | `TTjW` | `TTjW` + `JR` | `SUCCESS` / `UNAVAILABLE` / `INVALID_NAME` |
 | `Gw` | `GWC` | world di-*serialize* lalu LZMA-compress sebelum dikirim |
 | `LW` | `LW` | leave world |
@@ -84,6 +90,32 @@ Tidak ada paket baru, tidak ada perubahan urutan field. Identifier dan field yan
 | wearables | `WU` / `WR` | tetap |
 
 Paket **`WREU`** dan **`BcsU`** tidak pernah dibuat/dikirim (dilarang).
+
+### 3a. Dua gaya login
+
+| Gaya client | Paket `GPd` berisi | Perilaku server |
+| --- | --- | --- |
+| Client dengan Cognito (client asli) | `CoID` + `Tk` | `AccountHelper.LoginPlayer` — lookup berdasarkan Cognito ID, token lama dipakai ulang kalau token berubah (tidak membuat akun duplikat) |
+| Client seperti `example/Pixel-Worlds-Server-main` (tanpa Cognito) | hanya `Tk` | `AccountHelper.LoginByToken` — token yang dikenal → akun yang sama; token kosong/asing → akun baru + paket `LoginTokenUpdate` berisi token 24 karakter yang disimpan client |
+
+Sebelumnya server **menolak** login tanpa `CoID`, sehingga client tipe kedua tidak bisa masuk
+sama sekali. Token disimpan di kolom `Token` yang sudah ada (tanpa perubahan skema).
+
+### 3b. Isi `pD` untuk v103
+
+`pD` dibangun dari prototipe yang sudah ada di `player.dat` (capture dokumen pemain) lalu field
+yang dikelola server ditimpa (`UN`, `gems`, `bcs`, `slots`, `inv`, `playerAdminStatusKey`,
+`tutorialState`, `spots`). Setelah itu `EnsureV103PlayerDataFields` menambahkan **33 field yang
+dipakai client v103 tapi tidak ada di capture lama**, dengan nilai default yang sama seperti
+`PlayerDataResponse.cs` di repo referensi — misalnya `cZv`, `WGtKey`, `WGiKey`,
+`alreadyBoughtOneTimeItems`, `starter`, `cGFee`, `cGBee`, `Tutorial2..11currentStep`,
+`Tutorial2..11trackQuestStepProgress`, `Tutorial5InventorySizeKey`,
+`Tutorial8/9questVisitedWorldsListKey`, `tutorialIDListKey` (11 world tutorial), `ftueSoldItemIDsKey`.
+
+Balasan luar `GPd` juga dilengkapi field yang dikirim repo referensi: `ID`, `U`, `UN`, `rUN`,
+`pD`, `Email`, `EmailVerified`, `WN` (array), `BPl`, `NV` (62), `WV` (225), `Wo`.
+Sebelumnya balasan ini diambil apa adanya dari capture lama (`player.dat`) dan hanya `pD`, `U`,
+`rUN`, `Wo`, `Email`, `EmailVerified` yang ditimpa.
 
 Perbaikan yang bersifat *defensif* (tidak mengubah format): `mc` divalidasi `1..128`, field
 yang hilang/tipe salah memakai default, satu pesan rusak tidak lagi mematikan koneksi, chat
@@ -242,3 +274,6 @@ total (dua kelas berbeda, dua jalur berbeda).
 | 18 | flood command | tidak ada budget | budget 40/10 s per player |
 | 19 | starter item kembali setelah `/clearinv` | `Items.Count == 0` dianggap akun baru | flag `starterGiven` di BSON |
 | 20 | lock world hilang saat dihancurkan | tidak dikembalikan ke inventory | langsung ditambahkan ke inventory, sisa di-drop |
+| 21 | client v103 menolak login ("versi tidak didukung") | server menjawab `VN` = 92 | default `gameversion` = 103 (sama dengan `example/Pixel-Worlds-Server-main`) |
+| 22 | client tanpa Cognito tidak bisa login | logon menolak `GPd` tanpa `CoID` | `LoginByToken` + paket `LoginTokenUpdate` |
+| 23 | client v103 bisa kehilangan field (tutorial, camera zoom, dll.) | `pD` hanya berisi 7 field | `pD` = prototipe capture + 33 field v103 + override dari database |

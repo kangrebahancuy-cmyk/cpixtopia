@@ -31,6 +31,7 @@ namespace PixelWorldsServer2.Networking.Server
         private readonly PlayerCommands commands;
 
         private static byte[] playerDataTemplate = null;
+        private static BSONObject playerDataPrototype = null;
         private static readonly object templateLock = new object();
 
         public MessageHandler(PWServer pwServer)
@@ -115,6 +116,8 @@ namespace PixelWorldsServer2.Networking.Server
                         resp[MsgLabels.MessageID] = MsgLabels.Ident.VersionCheck;
                         resp[MsgLabels.VersionNumberKey] = pServer.Version;
                         client.Send(resp);
+
+                        Util.Log($"Version check from {client.GetIPString()} (answered {pServer.Version}).");
                         break;
                     }
 
@@ -305,6 +308,127 @@ namespace PixelWorldsServer2.Networking.Server
             }
         }
 
+        /// <summary>
+        /// The captured v103 player data document (player.dat -> m0.pD). It already contains the
+        /// fields the client knows about, so it is used as the base of the outgoing pD and every
+        /// field this server manages is overwritten afterwards.
+        /// </summary>
+        private static BSONObject GetPlayerDataPrototype()
+        {
+            lock (templateLock)
+            {
+                if (playerDataPrototype != null)
+                    return playerDataPrototype;
+
+                try
+                {
+                    BSONObject wrapper = SimpleBSON.Load(GetPlayerDataTemplate())[MsgLabels.MessageIndex + "0"] as BSONObject;
+
+                    if (wrapper == null)
+                    {
+                        Util.LogWarning("player.dat has no 'm0' player data wrapper; a minimal pD document is used.");
+                        return null;
+                    }
+
+                    byte[] pdBytes = BsonHelper.GetBinary(wrapper, MsgLabels.PlayerDataBinary);
+
+                    if (pdBytes == null || pdBytes.Length == 0)
+                    {
+                        Util.LogWarning("player.dat has no pD document; a minimal pD document is used.");
+                        return null;
+                    }
+
+                    playerDataPrototype = SimpleBSON.Load(pdBytes);
+                }
+                catch (Exception ex)
+                {
+                    Util.LogWarning("Could not read the player data prototype from player.dat: " + ex.Message);
+                    return null;
+                }
+
+                return playerDataPrototype;
+            }
+        }
+
+        private static BSONObject ClonePlayerData(BSONObject source)
+        {
+            if (source == null)
+                return new BSONObject("pD");
+
+            try
+            {
+                BSONObject copy = SimpleBSON.Load(SimpleBSON.Dump(source));
+                return copy ?? new BSONObject("pD");
+            }
+            catch (Exception ex)
+            {
+                Util.LogWarning("Could not copy the player data prototype: " + ex.Message);
+                return new BSONObject("pD");
+            }
+        }
+
+        /// <summary>The tutorial worlds the v103 client knows about (same order as the reference server).</summary>
+        private static readonly string[] TutorialWorldNames = new string[11]
+        {
+            "TUTORIAL1", "TUTORIAL2", "TUTORIAL3", "TUTORIAL4", "TUTORIAL5", "TUTORIAL6",
+            "TUTORIAL7", "TUTORIAL8", "TUTORIAL9", "TUTORIAL10", "TUTORIAL11"
+        };
+
+        /// <summary>
+        /// Adds the pD fields that the v103 client expects but that the captured template
+        /// (an older capture stored in player.dat) does not contain. The default values are the
+        /// ones the reference v103 server sends (example/Pixel-Worlds-Server-main,
+        /// PixelWorldsServer.Protocol/Packet/Response/PlayerDataResponse.cs).
+        /// </summary>
+        private static void EnsureV103PlayerDataFields(BSONObject pd)
+        {
+            if (!pd.ContainsKey("cZv")) pd["cZv"] = 0.0;                    // cameraZoomValue (float)
+            if (!pd.ContainsKey("WGtKey")) pd["WGtKey"] = 0L;
+            if (!pd.ContainsKey("WGiKey")) pd["WGiKey"] = 0;
+            if (!pd.ContainsKey("alreadyBoughtOneTimeItems")) pd["alreadyBoughtOneTimeItems"] = new List<string>();
+            if (!pd.ContainsKey("starter")) pd["starter"] = false;
+            if (!pd.ContainsKey("cGFee")) pd["cGFee"] = false;
+            if (!pd.ContainsKey("cGBee")) pd["cGBee"] = false;
+            if (!pd.ContainsKey("Tutorial5InventorySizeKey")) pd["Tutorial5InventorySizeKey"] = 0;
+
+            if (!pd.ContainsKey("ftueSoldItemIDsKey"))
+            {
+                BSONObject soldItems = new BSONObject();
+                soldItems["Count"] = 0;
+                pd["ftueSoldItemIDsKey"] = soldItems;
+            }
+
+            for (int step = 2; step <= 11; step++)
+            {
+                string current = "Tutorial" + step + "currentStep";
+                string progress = "Tutorial" + step + "trackQuestStepProgress";
+
+                if (!pd.ContainsKey(current))
+                    pd[current] = 0;
+
+                if (!pd.ContainsKey(progress))
+                    pd[progress] = new List<int>();
+            }
+
+            if (!pd.ContainsKey("Tutorial8questVisitedWorldsListKey")) pd["Tutorial8questVisitedWorldsListKey"] = new List<int>();
+            if (!pd.ContainsKey("Tutorial9questVisitedWorldsListKey")) pd["Tutorial9questVisitedWorldsListKey"] = new List<int>();
+            if (!pd.ContainsKey("tutorialIDListKey")) pd["tutorialIDListKey"] = new List<string>(TutorialWorldNames);
+        }
+
+        /// <summary>The hotbar (spots) of the player as a BSON int array.</summary>
+        private static List<int> GetSpots(PlayerInventory inventory)
+        {
+            List<int> spots = new List<int>();
+
+            if (inventory == null || inventory.AnimHotSpots == null)
+                return spots;
+
+            foreach (Animation.HotSpots spot in inventory.AnimHotSpots)
+                spots.Add((int)spot);
+
+            return spots;
+        }
+
         public void HandlePlayerLogon(FeatherClient client, BSONObject bObj)
         {
 #if DEBUG
@@ -315,36 +439,30 @@ namespace PixelWorldsServer2.Networking.Server
 
             string cogID = BsonHelper.GetString(bObj, MsgLabels.CognitoId, string.Empty);
             string cogToken = BsonHelper.GetString(bObj, MsgLabels.CognitoToken, string.Empty);
-
-            if (cogID.Length == 0 || cogToken.Length == 0)
-            {
-                Util.LogWarning("Logon attempt without a Cognito id/token was rejected.");
-                client.DisconnectLater();
-                return;
-            }
-
-            BSONObject resp;
-
-            try
-            {
-                resp = SimpleBSON.Load(GetPlayerDataTemplate())[MsgLabels.MessageIndex + "0"] as BSONObject;
-            }
-            catch (Exception ex)
-            {
-                Util.LogError("Could not load the player data template (player.dat): " + ex.Message);
-                client.DisconnectLater();
-                return;
-            }
-
-            if (resp == null)
-            {
-                Util.LogError("player.dat does not contain the expected player data template.");
-                client.DisconnectLater();
-                return;
-            }
+            string ip = client.GetIPString();
 
             var accHelper = pServer.GetAccountHelper();
-            Player p = accHelper.LoginPlayer(cogID, cogToken, client.GetIPString());
+            string issuedToken = null;
+            Player p;
+
+            if (cogID.Length > 0)
+            {
+                // Classic flow: the client did the Cognito login itself.
+                if (cogToken.Length == 0)
+                {
+                    cogToken = AccountHelper.GenerateToken();
+                    issuedToken = cogToken;
+                }
+
+                p = accHelper.LoginPlayer(cogID, cogToken, ip);
+            }
+            else
+            {
+                // Token flow: the v103 client of the reference server (example/) does not use
+                // Cognito. The server issues the token ("LoginTokenUpdate") on the first logon and
+                // the client sends it back on every following logon.
+                p = accHelper.LoginByToken(cogToken, ip, out issuedToken);
+            }
 
             if (p == null)
             {
@@ -389,19 +507,19 @@ namespace PixelWorldsServer2.Networking.Server
 
             p.suppressSave = false;
             p.Data.player = p;
-            p.Data.CognitoID = cogID;
-            p.Data.Token = cogToken;
+
+            if (cogID.Length > 0)
+                p.Data.CognitoID = cogID;
+
+            if (issuedToken != null)
+                p.Data.Token = issuedToken;
+            else if (cogToken.Length > 0)
+                p.Data.Token = cogToken;
+
             p.SetServer(pServer);
             p.SetClient(client);
             client.data = p.Data;
             client.link = pServer;
-
-            BSONObject pd = new BSONObject("pD");
-            pd[MsgLabels.PlayerData.ByteCoinAmount] = p.Data.Coins;
-            pd[MsgLabels.PlayerData.GemsAmount] = p.Data.Gems;
-            pd[MsgLabels.PlayerData.Username] = p.Data.Name.ToUpperInvariant();
-            pd[MsgLabels.PlayerData.PlayerOPStatus] = (int)p.pSettings.GetHighestRank();
-            pd[MsgLabels.PlayerData.InventorySlots] = PlayerInventory.MaxSlots;
 
             if (p.Data.Inventory == null)
                 p.Data.Inventory = new PlayerInventory();
@@ -421,22 +539,47 @@ namespace PixelWorldsServer2.Networking.Server
                 p.Save();
             }
 
-            pd["inv"] = p.Data.Inventory.Serialize();
-            pd["tutorialState"] = 3;
+            BSONObject pd = ClonePlayerData(GetPlayerDataPrototype());
 
-            resp["rUN"] = p.Data.Name;
-            resp["pD"] = SimpleBSON.Dump(pd);
+            pd[MsgLabels.PlayerData.ByteCoinAmount] = p.Data.Coins;
+            pd[MsgLabels.PlayerData.GemsAmount] = p.Data.Gems;
+            pd[MsgLabels.PlayerData.Username] = p.Data.Name.ToUpperInvariant();
+            pd[MsgLabels.PlayerData.PlayerOPStatus] = (int)p.pSettings.GetHighestRank();
+            pd[MsgLabels.PlayerData.InventorySlots] = PlayerInventory.MaxSlots;
+            pd[MsgLabels.PlayerData.inventoryBinary] = p.Data.Inventory.Serialize();
+            pd["tutorialState"] = 3;
+            pd["spots"] = GetSpots(p.Data.Inventory);
+
+            EnsureV103PlayerDataFields(pd);
+
+            BSONObject resp = new BSONObject();
+            resp[MsgLabels.MessageID] = MsgLabels.Ident.GetPlayerData;
             resp[MsgLabels.UserID] = p.Data.UserID.ToString("X8");
-            resp["Wo"] = "PIXELSTATION";
-            resp["EmailVerified"] = true;
+            resp["UN"] = p.Data.Name.ToUpperInvariant();
+            resp["rUN"] = p.Data.Name;
+            resp[MsgLabels.PlayerDataBinary] = SimpleBSON.Dump(pd);
             resp["Email"] = p.IsUnregistered() ? "Register via /register!" : "Registered!";
+            resp["EmailVerified"] = true;
+            resp["WN"] = new List<string>();
+            resp["BPl"] = 0;
+            resp["NV"] = 62;
+            resp["WV"] = 225;
+            resp["Wo"] = string.Empty;
 
             p.isInGame = true;
             p.isLoadingWorld = false;
 
+            if (issuedToken != null)
+            {
+                BSONObject tokenUpdate = new BSONObject();
+                tokenUpdate[MsgLabels.MessageID] = MsgLabels.Ident.LoginTokenUpdate;
+                tokenUpdate[MsgLabels.CognitoToken] = issuedToken;
+                client.Send(tokenUpdate);
+            }
+
             client.Send(resp);
 
-            Util.Log($"Player '{p.Data.Name}' (ID {userID}) logged in from {client.GetIPString()}.");
+            Util.Log($"Player '{p.Data.Name}' (ID {userID}) logged in from {ip}.");
         }
 
         // ------------------------------------------------------------------ worlds

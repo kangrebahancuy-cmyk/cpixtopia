@@ -13,14 +13,14 @@ namespace PixelWorldsServer2.DataManagement
     /// '|' separator. Old configuration files must keep working, therefore both separators
     /// ('|' as used by the original loader and '=' as written by <see cref="ConfigManager"/>)
     /// are accepted. Unknown keys are reported instead of silently ignored, missing keys
-    /// fall back to the historical defaults (port 10001, protocol version 92).
+    /// fall back to the defaults used by the reference v103 server (port 10001, protocol version 103).
     /// </summary>
     public sealed class ServerConfig
     {
         public const int DefaultPort = 10001;
 
         /// <summary>Protocol/game version announced in the "VChk" answer.</summary>
-        public const int DefaultProtocolVersion = 92;
+        public const int DefaultProtocolVersion = 103;
 
         public int Port = DefaultPort;
         public int GameVersion = DefaultProtocolVersion;
@@ -187,8 +187,8 @@ namespace PixelWorldsServer2.DataManagement
             sb.AppendLine("#");
             sb.AppendLine("# Port the game client connects to (default 10001).");
             sb.AppendLine("port|10001");
-            sb.AppendLine("# Protocol version answered to the client 'VChk' packet (v103 client expects 92).");
-            sb.AppendLine("gameversion|92");
+            sb.AppendLine("# Protocol version answered to the client 'VChk' packet (v103 client expects 103).");
+            sb.AppendLine("gameversion|103");
             sb.AppendLine("# Maximum amount of simultaneously logged in players.");
             sb.AppendLine("maxplayers|200");
             sb.AppendLine("# Interval (seconds) used to flush players/worlds to disk.");

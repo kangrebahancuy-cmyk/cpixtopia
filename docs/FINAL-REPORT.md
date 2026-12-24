@@ -15,7 +15,7 @@ Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia` (belum di-commit/di-push
 | # | Permintaan | Status | Keterangan |
 | --- | --- | --- | --- |
 | 1 | Migrasi `netcoreapp3.1` → .NET 10, fitur tetap, Release tanpa warning | **BLOCKED** (build) | `PixelWorldsServer2.csproj` sekarang `net10.0`, semua paket diganti ke versi .NET 10 (Microsoft.Data.Sqlite). Belum di-compile |
-| 2 | Protokol v103 utuh | **DONE (unverified)** | Tidak ada paket baru; semua `MsgLabels.Ident.*` dipertahankan. `VChk`→`VN`, `GPd`→`pD` diimplementasikan dan ada test-nya (belum jalan) |
+| 2 | Protokol v103 utuh | **DONE (unverified)** | Tidak ada paket baru; semua `MsgLabels.Ident.*` dipertahankan. `VChk`→`VN` (sekarang **103**, disamakan dengan `example/Pixel-Worlds-Server-main`), `GPd`→`pD` |
 | 3 | Semantik EventManager | **DONE (unverified)** | Kelas baru `Networking/Server/EventManager.cs`: antrian per player, worker terpisah, timeout, exception di-*catch*, `StopAsync` |
 | 4 | Lifecycle koneksi + exit code 1 saat port sibuk | **DONE (unverified)** | `FeatherServer.Start(out error)` + `Program` mengembalikan 1; ada test "busy port" |
 | 5 | Format data lama dipertahankan | **DONE (unverified)** | Skema `players` identik, blob inventory 6 byte/item, BSON player, file world biner |
@@ -26,6 +26,8 @@ Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia` (belum di-commit/di-push
 | 10 | Aturan ketat (tanpa rewrite, tanpa hapus fitur, dll.) | **PASS** | Lihat §6 |
 | 11 | Laporan akhir | **PASS** | Dokumen ini |
 | 12 | Command chat player | **DONE (unverified)** | Lihat tabel per-command di §3 |
+| 13 | **Version client disamakan dengan `example/Pixel-Worlds-Server-main`** | **DONE (unverified)** | `VN` = 103 (default `gameversion`), login token tanpa Cognito (`LoginTokenUpdate`), `pD` dilengkapi 33 field v103 + balasan `GPd` lengkap |
+| 14 | **Tutorial setup di Windows** | **PASS (dokumentasi)** | [`docs/SETUP-WINDOWS.md`](SETUP-WINDOWS.md) + `scripts/*.bat` (build/run/test) |
 
 ---
 
@@ -91,11 +93,13 @@ logika server, bukan bahwa client asli menerima jawabannya.
 | Kelompok | File | Jumlah |
 | --- | --- | --- |
 | Parser & inventory | `ParserAndInventoryTests.cs` | 17 |
-| Integrasi protokol (VChk, GPd, join, chat command, transfer, reconnect, restart, busy port) | `ProtocolIntegrationTests.cs` | 14 |
+| Integrasi protokol (VChk, GPd, join, chat command, transfer, reconnect, restart, busy port, field v103, login token) | `ProtocolIntegrationTests.cs` | 16 |
 | Admin console | `AdminConsoleTests.cs` | 6 |
-| **Total** | | **37** |
+| **Total** | | **39** |
 
-Cakupan integrasi: `VChk`→`VN`, guest login (`inv`/`slots`/`UN` di `pD`), join `TUTORIAL2` +
+Cakupan integrasi: `VChk`→`VN` (= 103), keberadaan semua field `pD`/`GPd` versi v103, login token tanpa Cognito
+(terbit `LoginTokenUpdate`, token 24 karakter, login ulang memakai token yang sama), guest login
+(`inv`/`slots`/`UN` di `pD`), join `TUTORIAL2` +
 dekompresi `GWC` (80×60), `/help`, `/find` (ditemukan/tidak/kapital/spasi ganda/usage), `/item`,
 `/spin`, `/pay` (charge, minimum, negatif, NaN, self, offline, state tidak berubah saat gagal),
 `/gm` (biaya 100, broadcast diterima client kedua, argumen kosong gratis), `/clearinv` (blob kosong
@@ -139,6 +143,9 @@ Di mesin yang punya .NET 10 SDK + client Pixel Worlds v103:
    edge case: huruf besar, spasi ganda, argumen kurang, argumen invalid.
 5. `Ctrl+C` → harus ada `Shutdown finished in ... ms`; start ulang → gems/inventory/rank tetap.
 6. Jalankan dua instance → instance kedua harus keluar dengan **exit code 1** dan pesan port jelas.
+6b. Login dengan client tanpa Cognito (gaya `example/`) → di console harus terlihat
+   `LoginTokenUpdate` diterbitkan sekali, lalu login berikutnya memakai token yang sama.
+   Tutorial Windows lengkap: [`SETUP-WINDOWS.md`](SETUP-WINDOWS.md).
 7. Console admin: `list`, `getinfo`, `givegems`, `setgems`, `setrank`, `worlds`, `save`, `stop`.
 
 ---
@@ -147,8 +154,8 @@ Di mesin yang punya .NET 10 SDK + client Pixel Worlds v103:
 
 1. **Belum pernah di-compile** — kemungkinan error kompilasi (overload/konversi implisit) masih ada.
 2. **Belum pernah dijalankan** — bug runtime (null, timing, deadlock) masih mungkin.
-3. `PWServer.Version` tetap default 92 dengan `DefaultProtocolVersion` yang bisa di-override;
-   klop dengan client v103 harus dikonfirmasi di in-game test.
+3. `DefaultProtocolVersion` sekarang **103** (bisa di-override lewat `gameversion` di
+   `config.txt`), tetapi kecocokan dengan client asli tetap harus dikonfirmasi di in-game test.
 4. Paket `Microsoft.Data.Sqlite` butuh restore NuGet (butuh internet di mesin target).
 5. `LZMA` world compression diuji hanya lewat test client sendiri, bukan client asli.
 6. `/seed` tidak diimplementasikan (tidak ada bukti format). Kalau diinginkan, perlu sampel paket

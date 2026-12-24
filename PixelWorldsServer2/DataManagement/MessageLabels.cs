@@ -22,6 +22,7 @@ namespace PixelWorldsServer2.DataManagement
         public const string Count = "Ct";
         public const string CognitoId = "CoID";
         public const string CognitoToken = "Tk";
+        public const string PlayerDataBinary = "pD";
         public const string SequencingInterval = "SSlp";
         public const string TimeStamp = "STime";
         public const string JoinResult = "JR";
@@ -115,6 +116,7 @@ namespace PixelWorldsServer2.DataManagement
             public const string MovePlayer = "mP";
             public const string VersionCheck = "VChk";
             public const string GetPlayerData = "GPd";
+            public const string LoginTokenUpdate = "LoginTokenUpdate";
             public const string GetWorld = "Gw";
             public const string GetWorldCompressed = "GWC";
             public const string OtherOwnerIP = "OoIP"; // switch servers

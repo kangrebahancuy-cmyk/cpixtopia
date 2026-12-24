@@ -83,6 +83,74 @@ namespace PixelWorldsServer2.Networking.Server
             }
         }
 
+        /// <summary>
+        /// Login without Amazon Cognito, exactly like the reference v103 server does it
+        /// (example/Pixel-Worlds-Server-main): the token the client sends is either a known
+        /// player token or the account is created and a fresh token is issued through the
+        /// "LoginTokenUpdate" packet.
+        /// </summary>
+        public Player LoginByToken(string token, string ip, out string issuedToken)
+        {
+            issuedToken = null;
+
+            var sql = pServer.GetSQL();
+
+            if (sql == null || !sql.IsOpen)
+            {
+                Util.LogError("LoginByToken cannot run without an open database.");
+                return null;
+            }
+
+            lock (loginLock)
+            {
+                if (!string.IsNullOrEmpty(token))
+                {
+                    Player existing = FindByToken(sql, token);
+
+                    if (existing != null)
+                        return existing;
+                }
+
+                string newToken = GenerateToken();
+                Player created = CreateAccount(string.Empty, newToken, ip);
+
+                if (created == null)
+                    return null;
+
+                issuedToken = newToken;
+
+                return created;
+            }
+        }
+
+        /// <summary>A 24 character token, the same length the v103 reference server uses (Mongo ObjectId).</summary>
+        public static string GenerateToken()
+        {
+            return Guid.NewGuid().ToString("N").Substring(0, 24);
+        }
+
+        private Player FindByToken(SQLiteManager sql, string token)
+        {
+            SqliteCommand cmd = sql.Make("SELECT * FROM players WHERE Token=@Token LIMIT 1");
+
+            if (cmd == null)
+                return null;
+
+            cmd.Parameters.AddWithValue("@Token", token);
+
+            using (SqliteDataReader reader = sql.PreparedFetchQuery(cmd))
+            {
+                if (reader != null && reader.Read())
+                {
+                    Player player = new Player(reader);
+                    player.SetServer(pServer);
+                    return player;
+                }
+            }
+
+            return null;
+        }
+
         private Player FindByCognito(SQLiteManager sql, string cogID, string cogToken)
         {
             SqliteCommand cmd = sql.Make("SELECT * FROM players WHERE CognitoID=@CognitoID AND Token=@Token LIMIT 1");
