@@ -105,9 +105,7 @@ namespace PixelWorldsServer2.Networking.Server
 
         private void Dispatch(FeatherClient client, Player p, string mID, BSONObject mObj)
         {
-#if DEBUG
-            Util.Log("Got message: " + mID);
-#endif
+            Util.Trace($"dispatch '{mID}' from {client.GetIPString()} ({mObj.Count} field(s)){(p == null ? ", no player yet" : string.Empty)}");
             switch (mID)
             {
                 case MsgLabels.Ident.VersionCheck:
@@ -288,6 +286,10 @@ namespace PixelWorldsServer2.Networking.Server
                     break;
 
                 default:
+                    // Keeping the ping answer preserves the behaviour of the original server, but
+                    // an unknown ID is now reported: silently answering a request the client is
+                    // waiting for looks exactly like a hung login.
+                    Util.LogWarning($"Unhandled message '{mID}' from {client.GetIPString()} (answered with a ping).");
                     pServer.OnPing(client, 1);
                     break;
             }
@@ -429,17 +431,57 @@ namespace PixelWorldsServer2.Networking.Server
             return spots;
         }
 
+        /// <summary>
+        /// With <c>--trace</c>: stores the exact BSON that was sent back for <c>GPd</c>, so the
+        /// reply can be inspected/compared offline when a real client rejects it.
+        /// </summary>
+        private static void DumpLogonReply(BSONObject response, BSONObject playerData)
+        {
+            try
+            {
+                File.WriteAllBytes("login-gpd.bin", SimpleBSON.Dump(response));
+                File.WriteAllBytes("login-pd.bin", SimpleBSON.Dump(playerData));
+
+                Util.Trace("The exact GPd reply was written to login-gpd.bin (and pD to login-pd.bin).");
+            }
+            catch (Exception ex)
+            {
+                Util.LogWarning("Could not write the logon dump: " + ex.Message);
+            }
+        }
+
+        /// <summary>Describes a credential without revealing it (length + shape only).</summary>
+        private static string Describe(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return "empty";
+
+            bool hex = true;
+
+            foreach (char c in value)
+            {
+                if (!Uri.IsHexDigit(c))
+                {
+                    hex = false;
+                    break;
+                }
+            }
+
+            return $"{value.Length} chars ({(hex ? "hex" : "not-hex")})";
+        }
+
         public void HandlePlayerLogon(FeatherClient client, BSONObject bObj)
         {
-#if DEBUG
-            Util.Log("Handling player logon...");
-#endif
             if (client == null)
                 return;
 
             string cogID = BsonHelper.GetString(bObj, MsgLabels.CognitoId, string.Empty);
             string cogToken = BsonHelper.GetString(bObj, MsgLabels.CognitoToken, string.Empty);
             string ip = client.GetIPString();
+
+            // Never log the values themselves (they are credentials), only their shape: this is
+            // exactly what tells the two v103 logon flows apart when a real client fails to log in.
+            Util.Trace($"GPd request from {ip}: {bObj.Count} field(s), Tk={Describe(cogToken)}, CoID={Describe(cogID)}.");
 
             var accHelper = pServer.GetAccountHelper();
             string issuedToken = null;
@@ -580,6 +622,8 @@ namespace PixelWorldsServer2.Networking.Server
             client.Send(resp);
 
             Util.Log($"Player '{p.Data.Name}' (ID {userID}) logged in from {ip}.");
+
+            Util.Trace($"GPd answered: U={resp[MsgLabels.UserID].stringValue}, pD={resp[MsgLabels.PlayerDataBinary].binaryValue.Length} bytes/{pd.Count} fields, UN={resp["UN"].stringValue}.");
         }
 
         // ------------------------------------------------------------------ worlds

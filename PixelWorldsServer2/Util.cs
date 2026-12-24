@@ -57,6 +57,46 @@ namespace PixelWorldsServer2
 
         public static void LogError(string text) => Log("[ERROR] " + text);
 
+        /// <summary>
+        /// Packet tracing (command line: <c>--trace</c>). Off by default because it makes the
+        /// log grow quickly; enable it when a real client misbehaves so the last packets that
+        /// arrived can be inspected.
+        /// </summary>
+        public static volatile bool Verbose = false;
+
+        /// <summary>Writes a line only when tracing is enabled (<c>--trace</c>).</summary>
+        public static void Trace(string text)
+        {
+            if (!Verbose)
+                return;
+
+            Log("[TRACE] " + text);
+        }
+
+        /// <summary>Short hex dump used by the packet trace (never throws).</summary>
+        public static string HexDump(byte[] data, int maxBytes)
+        {
+            if (data == null || data.Length == 0)
+                return string.Empty;
+
+            int count = data.Length < maxBytes ? data.Length : maxBytes;
+
+            System.Text.StringBuilder builder = new System.Text.StringBuilder(count * 3);
+
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0)
+                    builder.Append(' ');
+
+                builder.Append(data[i].ToString("X2", CultureInfo.InvariantCulture));
+            }
+
+            if (data.Length > count)
+                builder.Append($" ... (+{data.Length - count} bytes)");
+
+            return builder.ToString();
+        }
+
         /// <summary>Starts the asynchronous logger thread (idempotent).</summary>
         public static void StartLogger(Networking.Server.PWServer pServer)
         {

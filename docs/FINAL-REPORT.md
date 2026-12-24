@@ -6,8 +6,9 @@ Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia`, PR #1.
 > * Release build (`dotnet build -c Release --no-restore -warnaserror`): **PASS** — dijalankan di
 >   Windows + .NET 10 SDK oleh user, 0 warning 0 error untuk kedua project.
 > * Test suite (`scripts\test.bat`): **PASS — 39 passed, 0 failed** (dijalankan user).
-> * Uji in-game dengan client v103: **BLOCKED / NOT TESTED** — butuh client asli, tidak tersedia
->   di lingkungan tempat perubahan ini dibuat.
+> * Uji in-game dengan client v103: **FAIL** — client menampilkan `Critical login error...`.
+>   Diagnostik paket (`--trace`) sudah ditambahkan; penyebabnya belum bisa dipastikan tanpa log
+>   dari mesin yang menjalankan client (lihat §7 dan `SETUP-WINDOWS.md` §8.1).
 >
 > Sandbox tempat pekerjaan ini dilakukan **tidak punya .NET SDK** dan host `dotnet`/`nuget`
 > **diblokir jaringan**, jadi semua hasil build/test di dokumen ini berasal dari mesin user;
@@ -27,7 +28,7 @@ Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia`, PR #1.
 | 6 | `CanFitItem` tidak mengubah inventory | **DONE (unverified)** | Cek kapasitas murni, penambahan lewat `TryAdd`/`AddResult` |
 | 7 | Admin console | **DONE (unverified)** | Sebelumnya **tidak ada implementasinya** di repo (bukan dihapus, memang belum pernah ditulis). Sekarang `AdminConsole.cs` dengan 9 command |
 | 8 | Startup/shutdown | **DONE (unverified)** | Urutan 6 langkah terdokumentasi di `MIGRATION-v103.md` §5; `--root`, `--port`, `config.txt` |
-| 9 | Testing nyata (build, start, login v103, in-game) | **PASS untuk build + 39/39 test**, **BLOCKED untuk in-game** | Build & test suite dijalankan user dan hijau; uji client v103 (VChk/GPd/join world/command) belum bisa dijalankan di sini |
+| 9 | Testing nyata (build, start, login v103, in-game) | **PASS untuk build + 39/39 test**, **FAIL untuk login in-game** | Build & 39 test hijau (dijalankan user). Percobaan login dengan client v103 asli berhenti di layar client dengan `Critical login error...` — penyebab belum diketahui, butuh log `--trace` (lihat §7) |
 | 10 | Aturan ketat (tanpa rewrite, tanpa hapus fitur, dll.) | **PASS** | Lihat §6 |
 | 11 | Laporan akhir | **PASS** | Dokumen ini |
 | 12 | Command chat player | **DONE (unverified)** | Lihat tabel per-command di §3 |
@@ -100,8 +101,22 @@ Putaran 5 (setelah fix `5eab2ba`):
 Result: 39 passed, 0 failed.
 ```
 
-**Build Release hijau (0 warning, 0 error) dan seluruh 39 test lulus.** Yang belum: uji in-game
-dengan client v103 (§7).
+**Build Release hijau (0 warning, 0 error) dan seluruh 39 test lulus.**
+
+Putaran 6 — uji in-game dengan client v103 (dilakukan user):
+
+```
+Hasil: client berhenti di layar loading dengan pesan "Critical login error..."
+```
+
+Status: **FAIL**. Pesan itu berasal dari client; penyebabnya belum bisa dipastikan tanpa log server.
+Karena itulah putaran ini menambahkan diagnostik `--trace` (paket masuk/keluar, bentuk `Tk`/`CoID`,
+peringatan paket yang belum didukung, dump `login-gpd.bin`/`login-pd.bin`) dan prosedur diagnosis di
+[`SETUP-WINDOWS.md`](SETUP-WINDOWS.md) §8.1. Analisis statis yang sudah dilakukan: paket `GPd`
+balasan kita memuat **semua 89 field** `PlayerDataResponse` v103 (template `player.dat` 59 field +
+field yang ditambahkan `EnsureV103PlayerDataFields`), key top-level (`U`, `UN`, `rUN`, `pD`, `Email`,
+`EmailVerified`, `WN`, `BPl`, `NV`, `WV`, `Wo`) identik dengan referensi, dan framing TCP
+(`[int32 panjang][BSON]`) sama dengan server asli — jadi belum ada bukti bug bentuk paket.
 
 ---
 
@@ -193,7 +208,7 @@ port sibuk (`Start` = false, server lama tidak terganggu), input invalid.
 
 ---
 
-## 7. Yang harus dilakukan untuk menutup status BLOCKED (tinggal uji in-game)
+## 7. Uji in-game: status FAIL, cara mendiagnosisnya
 
 Build dan test suite sudah hijau di Windows + .NET 10 SDK:
 
@@ -204,7 +219,23 @@ scripts\run.bat                   REM port 10001
 scripts\run.bat --port 10002      REM override
 ```
 
-Yang belum, dan hanya bisa dilakukan dengan **client Pixel Worlds v103 asli**:
+Percobaan pertama dengan client asli **gagal**: client berhenti dengan pesan
+`Critical login error...` (pesan dari client, bukan server). Untuk menentukan apakah paket client
+sampai ke server, jalankan dengan trace:
+
+```bat
+scripts\run.bat --trace
+```
+
+Trace menambahkan: baris `Client connected/disconnected`, satu baris per paket masuk
+(`[TRACE] <- <ip> <n>B <hex 96 byte pertama>`) dan per paket keluar (`[TRACE] -> <ip> <n>B [ID,...]`),
+`[TRACE] GPd request ... Tk=<panjang> CoID=<panjang>` (nilainya tidak pernah dicetak), peringatan
+`[WARN] Unhandled message '<ID>'` untuk paket yang belum didukung, dan dump `login-gpd.bin` +
+`login-pd.bin` berisi BSON persis yang dikirim balik. Tabel arti setiap kemungkinan ada di
+[`SETUP-WINDOWS.md`](SETUP-WINDOWS.md) §8.1.
+
+Langkah uji in-game lengkap (setelah login berhasil) — hanya bisa dilakukan dengan **client Pixel
+Worlds v103 asli**:
 
 1. Login client → console harus menampilkan `Version check from <ip> (answered 103)` lalu
    `Player '<nama>' (ID n) logged in from <ip>`.

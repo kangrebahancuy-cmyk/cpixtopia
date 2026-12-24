@@ -115,6 +115,8 @@ namespace FeatherNet
 
             readTask = Task.Run(() => ReadLoopAsync(cts.Token));
             writeTask = Task.Run(() => WriteLoopAsync(cts.Token));
+
+            PixelWorldsServer2.Util.Log($"Client connected: {ipString}.");
         }
 
         public TcpClient GetClient() => client;
@@ -252,6 +254,8 @@ namespace FeatherNet
             if (Interlocked.Exchange(ref closed, 1) != 0)
                 return;
 
+            PixelWorldsServer2.Util.Log($"Client disconnected: {ipString}.");
+
             try
             {
                 cts.Cancel();
@@ -311,6 +315,12 @@ namespace FeatherNet
                         break;
 
                     Interlocked.Exchange(ref lastResponseMs, FeatherUtil.GetTimeMs());
+
+                    if (PixelWorldsServer2.Util.Verbose)
+                    {
+                        PixelWorldsServer2.Util.Trace(
+                            $"<- {ipString} {frameLength}B {PixelWorldsServer2.Util.HexDump(payload, 96)}");
+                    }
 
                     BSONObject packet;
 
@@ -441,6 +451,21 @@ namespace FeatherNet
 
                 Array.Copy(BitConverter.GetBytes(frameLength), frame, 4);
                 Buffer.BlockCopy(payload, 0, frame, 4, payload.Length);
+
+                if (PixelWorldsServer2.Util.Verbose)
+                {
+                    System.Text.StringBuilder ids = new System.Text.StringBuilder();
+
+                    for (int i = 0; i < batch.Count; i++)
+                    {
+                        if (i > 0)
+                            ids.Append(',');
+
+                        ids.Append(BsonHelperGetId(batch[i]));
+                    }
+
+                    PixelWorldsServer2.Util.Trace($"-> {ipString} {frameLength}B [{ids}]");
+                }
 
                 await stream.WriteAsync(frame, 0, frame.Length, token).ConfigureAwait(false);
                 await stream.FlushAsync(token).ConfigureAwait(false);

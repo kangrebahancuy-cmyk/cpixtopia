@@ -232,6 +232,51 @@ Kalau client berhenti di layar loading **sebelum** sampai ke server (mis. gagal 
 client), itu masalah client/patch, bukan server — cek log server: kalau tidak ada baris
 `Version check` sama sekali, paket client tidak pernah sampai.
 
+### 8.1 Kalau client menampilkan `Critical login error...`
+
+Pesan itu dibuat oleh **client**, bukan server, jadi penyebabnya bisa di client (patch/Cognito/versi)
+atau di balasan server. Untuk memastikan, jalankan server dengan **mode trace**:
+
+```bat
+scripts\run.bat --trace
+```
+
+Lalu ulangi login dan cari baris-baris ini di console / `log.txt`, **berurutan**:
+
+| # | Baris yang harus muncul | Artinya kalau muncul | Artinya kalau TIDAK muncul |
+| --- | --- | --- | --- |
+| 1 | `Client connected: <ip>.` | koneksi TCP client sampai ke server | firewall / IP / port salah — protokol belum dilibatkan sama sekali |
+| 2 | `Version check from <ip> (answered 103).` | handshake versi ok | client berhenti sebelum kirim `VChk` (biasanya Cognito/patch client) |
+| 3 | `[TRACE] GPd request from <ip>: N field(s), Tk=..., CoID=...` | client meminta data player; bentuk `Tk`/`CoID` menunjukkan alur login yang dipakai | client tidak pernah minta data player (sisi client) |
+| 4 | `Player '<nama>' (ID n) logged in from <ip>.` | server sudah menjawab `GPd` lengkap | handler kita gagal/exception — lihat `[ERROR] Failed to handle message 'GPd'` |
+| 5 | `[WARN] Unhandled message '<ID>' from <ip>` | client meminta paket yang belum kita dukung — ID-nya adalah petunjuk | — |
+
+Arti tiap kemungkinan:
+
+- **Hanya (1) yang muncul** → paket client tidak sampai / ditolak. Cek juga baris
+  `invalid frame length ... - closing connection` (framing rusak).
+- **(1)+(2) muncul, lalu `Critical login error...`** → client menolak jawaban version check, hampir
+  selalu karena **versi client ≠ `gameversion`** di `config.txt`. Samakan (mis. `103`) lalu restart.
+- **(1)-(3) muncul, (4) tidak** → handler `GPd` kita melempar exception. Kirim blok log berisi
+  `[ERROR] Failed to handle message 'GPd' ...` beserta stack-trace-nya.
+- **(1)-(4) semua muncul** dan client tetap gagal → balasan kita yang ditolak client. Dengan
+  `--trace` server menulis dua file berisi BSON **persis** yang dikirim: `login-gpd.bin` (paket
+  `GPd`) dan `login-pd.bin` (isi `pD`). Kirim keduanya untuk dianalisis.
+- **Ada `[WARN] Unhandled message '<ID>'`** tepat sebelum error → client menunggu jawaban paket
+  yang belum diimplementasikan; itulah yang harus ditambahkan.
+
+Data yang perlu dikirim kalau masih gagal:
+
+1. potongan console dari `Client connected` sampai pesan error (atau `log.txt`),
+2. file `login-gpd.bin` dan `login-pd.bin` (kalau ada),
+3. jenis client: **client v103 yang sudah dipatch** untuk private server (mis. yang dipakai
+   `example/Pixel-Worlds-Server-main`) atau client resmi (Play Store / Steam)? Client resmi
+   **tidak bisa** login ke private server karena melakukan autentikasi ke server Social First
+   sebelum mengirim paket apa pun.
+4. versi client (mis. `1.0.x — 103`).
+
+Matikan lagi `--trace` setelah diagnosis selesai: log menjadi sangat panjang (satu baris per paket).
+
 ---
 
 ## 9. Admin console (di jendela server)
@@ -315,6 +360,7 @@ command `save` lalu copy). Semua data player (gems, bytecoins, rank, inventory, 
 | Console: **port 10001 sudah dipakai** dan proses langsung **exit code 1** | port dipakai proses lain → `netstat -ano | findstr :10001` lalu `taskkill /PID <pid> /F`, atau jalankan `scripts\run.bat --port 10002` (dan arahkan client ke port itu) |
 | Client "connecting..." terus, log server kosong | firewall / port forward / IP salah; cek `netstat -ano | findstr :10001` dan rule firewall |
 | Client menampilkan "update required"/"versi tidak didukung" | `gameversion` di `config.txt` tidak sama dengan versi client → set `103` (atau sesuai client), restart |
+| Client menampilkan **`Critical login error...`** | pesan dari client; penyebabnya harus ditentukan dari log server → jalankan `scripts\run.bat --trace` dan ikuti tabel di **bagian 8.1** |
 | Client stuck setelah login, tidak masuk lobby | client gagal di tahap Cognito (sisi client), atau client bukan v103 → pakai client yang sama dengan `example/Pixel-Worlds-Server-main` |
 | `Could not open the SQLite database` | folder read-only / file DB terkunci antivirus atau OneDrive → pindahkan folder ke `C:\PWServer` di luar OneDrive |
 | `player.dat has no pD document` (warning) | `player.dat` tidak ada/rusak → pastikan file asli dari repo ada di folder `--root` |
@@ -378,6 +424,7 @@ tidak berubah pada migrasi .NET 10 ini.
 | Jalankan test | `scripts\test.bat` |
 | Jalankan server | `scripts\run.bat` |
 | Jalankan di port lain | `scripts\run.bat --port 10002` |
+| Jalankan dengan **trace paket** (diagnosis login) | `scripts\run.bat --trace` |
 | Jalankan dari hasil build | `PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe --root C:\PWServer\cpixtopia` |
 | Cek port | `netstat -ano | findstr :10001` |
 | Stop rapi | `Ctrl+C` atau `stop` di console |

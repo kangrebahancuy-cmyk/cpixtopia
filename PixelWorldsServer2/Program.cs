@@ -42,6 +42,8 @@ namespace PixelWorldsServer2
                     return 0;
                 }
 
+                Util.Verbose = options.Trace;
+
                 Util.StartLogger();
 
                 Util.Log("Pixel Worlds Server by playingo (C) 2021");
@@ -67,6 +69,9 @@ namespace PixelWorldsServer2
 
                 config.Port = port;
                 Util.Log($"Server port: {port}{(options.Port.HasValue ? " (command line override)" : string.Empty)}");
+
+                if (Util.Verbose)
+                    Util.Log("Packet tracing is ON (--trace): every packet in/out is written to the console and log.txt.");
                 Util.Log($"Beta Msg: {config.EnableBetaMessage}");
                 Util.Log("Configuration:\n" + config.Describe());
 
@@ -317,6 +322,7 @@ namespace PixelWorldsServer2
             Console.WriteLine();
             Console.WriteLine("  --port <port>    Override the port from config.txt (default 10001)");
             Console.WriteLine("  --root <dir>     Directory that contains config.txt, items.txt, player.dat");
+            Console.WriteLine("  --trace          Log every packet in and out (use this when a client misbehaves)");
             Console.WriteLine("  --help           Show this help");
             Console.WriteLine();
             Console.WriteLine("The server is controlled through the admin console (type 'help'):");
@@ -329,6 +335,7 @@ namespace PixelWorldsServer2
             public int? Port;
             public string RootDirectory;
             public bool ShowHelp;
+            public bool Trace;
 
             public static StartupOptions Parse(string[] args)
             {
@@ -361,6 +368,12 @@ namespace PixelWorldsServer2
                             {
                                 Util.LogWarning("--port needs a numeric value, ignoring it.");
                             }
+                            break;
+
+                        case "--trace":
+                        case "--verbose":
+                        case "-t":
+                            options.Trace = true;
                             break;
 
                         case "--root":
