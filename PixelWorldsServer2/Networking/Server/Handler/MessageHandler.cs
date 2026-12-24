@@ -74,7 +74,19 @@ namespace PixelWorldsServer2.Networking.Server
 
             int messageCount = BsonHelper.GetInt(bObj, MsgLabels.MessageCount, 0);
 
-            if (messageCount <= 0 || messageCount > MaxMessagesPerPacket)
+            if (messageCount == 0)
+            {
+                // The v103 client really does send empty batches: on the wire it is
+                // 17 00 00 00 | 0D 00 00 00 10 'm' 'c' 00 00 00 00 00 00, i.e. a valid BSON
+                // document {"mc": 0}. The original server ignored those (its loop simply ran
+                // zero times). Treating them as an error and closing the connection is what made
+                // the client show "Critical login error...", so an empty batch is a no-op now.
+                client.badPackets = 0;
+                NoteEmptyBatch(client);
+                return;
+            }
+
+            if (messageCount < 0 || messageCount > MaxMessagesPerPacket)
             {
                 BsonHelper.TryGet(bObj, MsgLabels.MessageCount, out BSONValue counter);
 
@@ -88,7 +100,7 @@ namespace PixelWorldsServer2.Networking.Server
                 // the same dispatch, the same ID whitelist.
                 DumpRejectedPacket(client, rawPayload);
 
-                if (messageCount <= 0 && TryDispatchWithoutCounter(client, bObj))
+                if (TryDispatchWithoutCounter(client, bObj))
                     return;
 
                 IgnoreUnusablePacket(client);
@@ -127,6 +139,36 @@ namespace PixelWorldsServer2.Networking.Server
             }
 
             client.badPackets = 0;
+        }
+
+        /// <summary>
+        /// Counts an empty batch ("mc": 0) and reports it once per 100 packets, so it stays visible
+        /// in the log (a client that only sends empty batches never finishes its logon) without
+        /// flooding it - the v103 client sends these continuously.
+        /// </summary>
+        private static void NoteEmptyBatch(FeatherClient client)
+        {
+            client.emptyBatches++;
+
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+            if (client.emptyBatchWindowStartMs == 0)
+                client.emptyBatchWindowStartMs = now;
+
+            if (client.emptyBatches % 100 != 0)
+            {
+                Util.Trace($"Empty message batch (heartbeat) from {client.GetIPString()}, ignored.");
+
+                return;
+            }
+
+            double seconds = (now - client.emptyBatchWindowStartMs) / 1000.0;
+
+            Util.Log($"{client.emptyBatches} empty message batches from {client.GetIPString()} " +
+                     $"({(seconds > 0.0 ? (client.emptyBatches / seconds).ToString("0.0", CultureInfo.InvariantCulture) : "?")}/s) - " +
+                     "the client is waiting for something, it has not sent any message yet.");
+
+            client.emptyBatchWindowStartMs = now;
         }
 
         /// <summary>

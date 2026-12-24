@@ -265,17 +265,25 @@ Arti tiap kemungkinan:
   `GPd`) dan `login-pd.bin` (isi `pD`). Kirim keduanya untuk dianalisis.
 - **Ada `[WARN] Unhandled message '<ID>'`** tepat sebelum error → client menunggu jawaban paket
   yang belum diimplementasikan; itulah yang harus ditambahkan.
-- **Ada `[WARN] Invalid message count (...)`** → field `mc` (jumlah pesan) di paket client tidak
-  terbaca. Dulu koneksi langsung ditutup → client menampilkan `Critical login error...`. Sekarang
-  server **tetap memproses** pesan yang ada di dalam paket itu (`m0..mN`, paket tanpa wrapper, atau
-  objek bersarang yang punya `ID`), dan paket yang benar-benar tidak bisa dipakai hanya
-  **diabaikan** (10 paket berturut-turut baru menutup koneksi). Byte aslinya selalu disimpan ke
-  `rejected-packet.bin`. Baris log-nya menyebutkan tipe BSON dan daftar key, contoh:
+- **`{mc: 0}` (batch kosong) itu normal.** Client v103 memang mengirim BSON
+  `0D 00 00 00 10 'm' 'c' 00 00 00 00 00 00` (framing 17 byte) terus-menerus; itu heartbeat.
+  Server mengabaikannya (dulu: memutus koneksi → `Critical login error...`). Log tidak dipenuhi
+  baris ini; tiap 100 paket muncul satu ringkasan:
 
   ```
-  [WARN] Invalid message count (0, bson type Int32) from 127.0.0.1: keys=[mc,m0].
+  [LOG] 100 empty message batches from 127.0.0.1 (98,5/s) - the client is waiting for something, it has not sent any message yet.
+  ```
+
+  Kalau baris itu muncul terus dan **tidak ada** `GPd request` / `logged in`, berarti client masih
+  berhenti di sisinya sendiri — lanjut ke **8.2**.
+- **Ada `[WARN] Invalid message count (...)` / `Invalid BSON packet (no 'mc')`** → paket client
+  benar-benar rusak/bentuknya tak dikenal. Server mencoba memakai pesan yang ada di dalamnya, dan
+  kalau tidak ada yang bisa dipakai paket itu hanya diabaikan (10 berturut-turut baru memutus).
+  Byte aslinya ditulis ke `rejected-packet.bin`, dan baris log-nya menyebut tipe BSON + daftar key:
+
+  ```
+  [WARN] Invalid message count (7, bson type Int32) from 127.0.0.1: keys=[mc,m0].
   [WARN] Rejected packet (137 bytes) from 127.0.0.1 written to rejected-packet.bin: 89 00 00 00 ...
-  [WARN] Ignoring unusable packet from 127.0.0.1 (1/10 before the connection is closed).
   ```
 
   Kirim baris itu + file `rejected-packet.bin` — dari situ struktur paket client bisa dibaca

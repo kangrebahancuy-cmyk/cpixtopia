@@ -92,6 +92,12 @@ namespace FeatherNet
         /// </summary>
         public int badPackets = 0;
 
+        /// <summary>Number of empty message batches ("mc": 0) received, used for a rate limited log.</summary>
+        public int emptyBatches = 0;
+
+        /// <summary>Timestamp (ms) of the first empty batch of the current reporting window.</summary>
+        public long emptyBatchWindowStartMs = 0;
+
         public int pingMul = FeatherDefaults.PING_MULTIPLIER;
 
         public FeatherClient(TcpClient client, FeatherServer server)

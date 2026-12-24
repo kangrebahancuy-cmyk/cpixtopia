@@ -149,8 +149,31 @@ masih kosong; value yang sudah terisi tidak pernah ditimpa. Bisa dimatikan denga
 `--no-client-identity`. Untuk mesin lain / manual: `scripts\fix-client-login.bat` (`/force` untuk
 menimpa). Prosedur lengkap: [`SETUP-WINDOWS.md`](SETUP-WINDOWS.md) §8.2.
 
-Status: **FAIL → menunggu uji ulang** dengan client yang sudah di-restart setelah fix ini; sesudah
-itu barulah kolom *In-game test* bisa berubah menjadi PASS.
+Putaran 8 — byte asli paket client (dari `rejected-packet.bin`, build `b346b0f`):
+
+```
+0D 00 00 00 10 6D 63 00 00 00 00 00 00
+```
+
+Dibaca sebagai BSON: panjang dokumen 13, elemen `Int32`, nama `mc`, nilai **0**, terminator → paket
+itu adalah **batch pesan kosong `{"mc": 0}`** (framing 17 byte: 4 byte panjang + dokumen 13 byte).
+Jadi bukan paket rusak: client v103 memang mengirim batch kosong terus-menerus (heartbeat).
+
+Kesalahan ada di hardening kita sendiri: `ProcessBSONPacket` memanggil `DisconnectLater()` bila
+`mc ≤ 0`, padahal server asli (`example/LTPS Yedek 2`) hanya memakai `mc` sebagai batas loop dan
+otomatis tidak melakukan apa-apa untuk 0. Akibatnya setiap heartbeat memutus koneksi → client
+mengulang → `Critical login error...`.
+
+Perbaikan (putaran ini):
+
+1. `mc == 0` → **no-op** (dicatat sebagai trace, bukan warning, tidak memutus koneksi).
+2. Ringkasan tiap 100 batch kosong (`N empty message batches from <ip> (x/s) - the client is
+   waiting for something…`) supaya tetap terlihat tanpa membanjiri log.
+3. `mc < 0` / `mc` tak terbaca / paket tanpa `mc` tetap dicoba di-dispatch isinya lalu diabaikan
+   (bukan diputus).
+
+Status: **FAIL → menunggu uji ulang**. Build yang diuji user (`b346b0f`) **belum** memuat fix
+registry Cognito (`98eb00f`), jadi keduanya baru akan teruji bersamaan pada build berikutnya.
 
 Selain itu putaran ini menambahkan diagnostik `--trace` (paket masuk/keluar, bentuk `Tk`/`CoID`,
 peringatan paket yang belum didukung, dump `login-gpd.bin`/`login-pd.bin`) dan prosedur diagnosis di
