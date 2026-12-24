@@ -1,0 +1,29 @@
+# Pixel Worlds Server 2 - example configuration
+# Copy this file to config.txt (the server creates a default config.txt on first start).
+#
+# Lines are "key<separator>value"; both '|' (historical) and '=' are accepted.
+# Everything after a '#' is treated as a comment.
+
+# TCP port of the game server (default 10001). Can be overridden with --port.
+port|10001
+
+# Protocol version answered to the client "VChk" packet.
+# Protocol version answered to the client's VChk packet.
+# 103 = Pixel Worlds v103 client (same value as example/Pixel-Worlds-Server-main).
+gameversion|103
+
+# Maximum amount of simultaneously logged in players.
+maxplayers|200
+
+# Interval (seconds) for the periodic save of players and worlds. 0 disables autosave.
+autosave_seconds|60
+
+# Maximum amount of queued packets per player before the connection is dropped (flood protection).
+max_queued_events|256
+
+# Optional embedded Discord bot (off by default; needs a valid bot token).
+enable_discord_bot|false
+discord_token|
+
+# Only logs the value of this key at startup (kept for compatibility).
+enable_beta_message|false
