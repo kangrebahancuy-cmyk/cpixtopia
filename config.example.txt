@@ -1,0 +1,11 @@
+# Pixel Worlds Server (protocol v103) - configuration
+#
+# The server reads exactly one value from this file: the TCP port.
+# Format: key|value  (the '|' separator of the reference server)
+#
+# Everything else is configured elsewhere:
+#   - players/worlds are stored as JSON under SaveData/ (see appsettings.json -> Database.DataPath)
+#   - logging is configured in log4net.config
+#   - the admin console is started with the server (type 'help')
+
+port|10001

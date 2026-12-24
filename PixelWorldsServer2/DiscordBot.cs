@@ -10,7 +10,7 @@ namespace PixelWorldsServer2
     public class DiscordBot
     {
         private static DiscordSocketClient _client = new DiscordSocketClient();
-        private const string token = "DISCORD_TOKEN_BOT";
+        private const string token = "DISCORD_BOT_TOKEN";
         public static bool hasInit = false;
 
         public static async Task UpdateStatus(string status)

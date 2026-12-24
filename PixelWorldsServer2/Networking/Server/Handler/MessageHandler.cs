@@ -5,8 +5,10 @@ using PixelWorldsServer2.DataManagement;
 using PixelWorldsServer2.World;
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using static PixelWorldsServer2.World.WorldInterface;
 
@@ -334,6 +336,7 @@ namespace PixelWorldsServer2.Networking.Server
             p.Data.Inventory.Items.Clear();
             BSONObject r = new BSONObject("DR");
             p.Send(ref r);
+            p.Save();
 
             return "Cleared inventory!";
         }
@@ -345,6 +348,11 @@ namespace PixelWorldsServer2.Networking.Server
                 return "Usage: /gm (message to broadcast)";
             }
 
+            if (p.world == null)
+            {
+                return "You must be inside a world to broadcast a global message.";
+            }
+
             string msg_query = "";
 
             for (int i = 1; i < args.Length; i++)
@@ -354,10 +362,19 @@ namespace PixelWorldsServer2.Networking.Server
                 if (i < args.Length - 1) msg_query += " ";
             }
 
+            if (string.IsNullOrWhiteSpace(msg_query))
+            {
+                return "Usage: /gm (message to broadcast)";
+            }
 
+            // Deduct the cost, persist the change, then broadcast so the gem
+            // reduction and the broadcast stay consistent even if a later step
+            // fails.
             if (p.Data.Gems >= 100)
             {
                 p.RemoveGems(100);
+                p.Save();
+
                 BSONObject gObj = new BSONObject(MsgLabels.Ident.BroadcastGlobalMessage);
                 gObj[MsgLabels.ChatMessageBinary] = Util.CreateChatMessage($"<color=#00FFFF>Broadcast from {p.Data.Name}", p.world.WorldName, p.world.WorldName, 1,
                    msg_query);
@@ -378,8 +395,9 @@ namespace PixelWorldsServer2.Networking.Server
                 return "Usage: /pay (NAME) (GEMS)";
 
             string user = args[1];
-            int amt;
-            int.TryParse(args[2], out amt);
+
+            if (!int.TryParse(args[2], out int amt))
+                return "Amount must be a whole number of gems.";
 
             if (amt < 50 || amt > 9999999)
             {
@@ -398,6 +416,10 @@ namespace PixelWorldsServer2.Networking.Server
 
             p.RemoveGems(amt);
             player.AddGems(amt);
+
+            // Persist both sides of the transfer to the storage layer.
+            p.Save();
+            player.Save();
 
             return String.Format("Transferred {0} Gems to Account {1}!", amt, player.Data.Name);
         }
@@ -420,17 +442,35 @@ namespace PixelWorldsServer2.Networking.Server
 
             var sql = pServer.GetSQL();
 
-            using (var read = sql.FetchQuery($"SELECT * FROM players WHERE Name='{name}'"))
+            // Parameterized existence check (no string interpolation of input).
+            var existsCmd = sql.Make("SELECT ID FROM players WHERE Name=@Name");
+            if (existsCmd == null)
+                return "Storage unavailable, try again later.";
+
+            existsCmd.Parameters.AddWithValue("@Name", name);
+            using (var read = sql.PreparedFetchQuery(existsCmd))
             {
-                if (read.HasRows)
+                if (read != null && read.HasRows)
                     return "An account with this name already exists.";
             }
 
-            if (sql.Query($"UPDATE players SET Name='{name}', Pass='{pass}' WHERE ID='{p.Data.UserID}'") > 0)
+            // Store a salted hash instead of the raw password.
+            string passwordHash = PasswordHelper.HashPassword(pass);
+
+            var cmd = sql.Make("UPDATE players SET Name=@Name, Pass=@Pass WHERE ID=@ID");
+            if (cmd == null)
+                return "Storage unavailable, try again later.";
+
+            cmd.Parameters.AddWithValue("@Name", name);
+            cmd.Parameters.AddWithValue("@Pass", passwordHash);
+            cmd.Parameters.AddWithValue("@ID", (long)p.Data.UserID);
+
+            if (sql.PreparedQuery(cmd) > 0)
             {
                 p.Data.Name = name;
-                BSONObject r = new BSONObject("DR");
+                p.Save();
 
+                BSONObject r = new BSONObject("DR");
                 p.Send(ref r);
                 return "";
             }
@@ -455,38 +495,136 @@ namespace PixelWorldsServer2.Networking.Server
                 return "You are logged on already!";
 
             var sql = pServer.GetSQL();
-            using (var read = sql.FetchQuery($"SELECT * FROM players WHERE Name='{name}' AND Pass='{pass}'"))
+
+            // Parameterized lookup (no string interpolation of input).
+            uint oldID = 0;
+            string storedPass = "";
+            int oldGems = 0;
+            int oldCoins = 0;
+            bool found = false;
+
+            var findCmd = sql.Make("SELECT ID, Pass, Gems, ByteCoins FROM players WHERE Name=@Name");
+            if (findCmd == null)
+                return "Storage unavailable, try again later.";
+
+            findCmd.Parameters.AddWithValue("@Name", name);
+            using (var read = sql.PreparedFetchQuery(findCmd))
             {
-                uint uID = 0;
-
-                if (!read.HasRows)
-                    return "Account does not exist or password is wrong!";
-
-                if (!read.Read())
-                    return "Account does not exist or password is wrong!";
-
-
-                uID = (uint)(long)read["ID"];
-
-                Util.Log("CognitoID: " + p.Data.CognitoID + " Token: " + p.Data.Token + " UID: " + uID + " UserID: " + p.Data.UserID);
-
-                var cmd = sql.Make("UPDATE players SET CognitoID=@CognitoID, Token=@Token WHERE ID=@ID");
-                cmd.Parameters.AddWithValue("@CognitoID", p.Data.CognitoID);
-                cmd.Parameters.AddWithValue("@Token", p.Data.Token);
-                cmd.Parameters.AddWithValue("@ID", uID);
-
-                if (sql.PreparedQuery(cmd) > 0 && sql.Query($"DELETE FROM players WHERE ID='{p.Data.UserID}'") > 0)
+                if (read != null && read.HasRows && read.Read())
                 {
-                    BSONObject r = new BSONObject("DR");
-                    p.Client.Send(r);
-                    p.Client.Flush();
-
-                    pServer.players.Remove(p.Data.UserID);
-                    return "";
+                    oldID = (uint)(long)read["ID"];
+                    storedPass = read["Pass"] is DBNull ? "" : (string)read["Pass"];
+                    oldGems = Convert.ToInt32(read["Gems"]);
+                    oldCoins = Convert.ToInt32(read["ByteCoins"]);
+                    found = true;
                 }
             }
 
-            return "Couldn't login right now, try again!";
+            if (!found)
+                return "Account does not exist or password is wrong!";
+
+            // Verify against the stored hash (or legacy plaintext). Never reveal
+            // which part failed.
+            if (!PasswordHelper.VerifyPassword(pass, storedPass))
+                return "Account does not exist or password is wrong!";
+
+            // Transparently upgrade legacy plaintext passwords to a salted hash
+            // on first successful login. New registrations are always hashed.
+            string passToStore = storedPass.StartsWith("PH1$", StringComparison.Ordinal)
+                ? storedPass
+                : PasswordHelper.HashPassword(pass);
+
+            Util.Log("CognitoID: " + p.Data.CognitoID + " Token: " + p.Data.Token + " UID: " + oldID + " UserID: " + p.Data.UserID);
+
+            // Make sure the connection is open before starting a transaction.
+            var conn = sql.GetConnection();
+            if (conn == null || conn.State != ConnectionState.Open)
+            {
+                if (!sql.Connect())
+                    return "Storage unavailable, try again later.";
+                conn = sql.GetConnection();
+            }
+
+            if (conn == null || conn.State != ConnectionState.Open)
+                return "Storage unavailable, try again later.";
+
+            // Atomic transfer: move the old account onto the player's current
+            // Cognito identity, carry over any gems/coins earned on the
+            // temporary account, then delete the temporary account. The
+            // temporary account is only removed AFTER the old account has been
+            // successfully updated, so a failure never leaves the player
+            // stranded without an account.
+            bool transferred = false;
+            var tx = conn.BeginTransaction();
+            try
+            {
+                var upd = sql.Make("UPDATE players SET CognitoID=@CognitoID, Token=@Token, Gems=@Gems, ByteCoins=@Coins, Pass=@Pass WHERE ID=@ID");
+                if (upd == null)
+                {
+                    tx.Rollback();
+                    return "Storage unavailable, try again later.";
+                }
+
+                upd.Transaction = tx;
+                upd.Parameters.AddWithValue("@CognitoID", p.Data.CognitoID);
+                upd.Parameters.AddWithValue("@Token", p.Data.Token);
+                upd.Parameters.AddWithValue("@Pass", passToStore);
+                // Carry the temporary account's balance onto the registered one,
+                // but don't double-count when both refer to the same row.
+                int newGems = oldID == p.Data.UserID ? oldGems : oldGems + p.Data.Gems;
+                int newCoins = oldID == p.Data.UserID ? oldCoins : oldCoins + p.Data.Coins;
+                upd.Parameters.AddWithValue("@Gems", newGems);
+                upd.Parameters.AddWithValue("@Coins", newCoins);
+                upd.Parameters.AddWithValue("@ID", (long)oldID);
+
+                int updRows = upd.ExecuteNonQuery();
+
+                int delRows = 1; // default to "nothing to delete" when it's the same row
+                if (oldID != p.Data.UserID)
+                {
+                    var del = sql.Make("DELETE FROM players WHERE ID=@TempID");
+                    if (del == null)
+                    {
+                        tx.Rollback();
+                        return "Storage unavailable, try again later.";
+                    }
+
+                    del.Transaction = tx;
+                    del.Parameters.AddWithValue("@TempID", (long)p.Data.UserID);
+                    delRows = del.ExecuteNonQuery();
+                }
+
+                if (updRows > 0 && delRows > 0)
+                {
+                    tx.Commit();
+                    transferred = true;
+                }
+                else
+                {
+                    // Roll back: keep the temporary account until the old one is
+                    // fully transferred.
+                    tx.Rollback();
+                }
+            }
+            catch
+            {
+                try { tx.Rollback(); } catch { }
+                return "Couldn't login right now, try again!";
+            }
+            finally
+            {
+                try { tx.Dispose(); } catch { }
+            }
+
+            if (!transferred)
+                return "Couldn't login right now, try again!";
+
+            BSONObject r = new BSONObject("DR");
+            p.Client.Send(r);
+            p.Client.Flush();
+
+            pServer.players.Remove(p.Data.UserID);
+            return "";
         }
 
         public void HandleWorldChatMessage(Player p, BSONObject bObj)
@@ -514,7 +652,7 @@ namespace PixelWorldsServer2.Networking.Server
                 switch (tokens[0])
                 {
                     case "/help":
-                        res = "Commands >> /help /item (item id) /find (item name) /register (username pass) /login (username pass) /gm (message, uses 100 gems) /spin /pay (username gems)";
+                        res = "Commands >> /help /register (username pass) /login (username pass) /gm (message, uses 100 gems) /pay (username gems) /find (item name) /item (item id) /clearinv /spin";
                         break;
 
                     case "/gm":
@@ -555,9 +693,11 @@ namespace PixelWorldsServer2.Networking.Server
                                 if (i < tokens.Length - 1) item_query += " ";
                             }
 
+                            item_query = item_query.Trim();
+
                             if (item_query.Length < 2)
                             {
-                                res = "Please enter an item name with more than 2 characters!";
+                                res = "Please enter an item name with at least 2 characters!";
                                 break;
                             }
 
@@ -565,12 +705,17 @@ namespace PixelWorldsServer2.Networking.Server
 
                             if (items.Length > 0)
                             {
+                                // Cap the output so a broad query doesn't flood the chat.
+                                var shown = items.Take(20).ToArray();
                                 string found = "";
 
-                                foreach (var it in items)
+                                foreach (var it in shown)
                                 {
                                     found += $"\nItem Name: {it.name}   ID: {it.ID}";
                                 }
+
+                                if (items.Length > shown.Length)
+                                    found += $"\n...and {items.Length - shown.Length} more. Refine your search.";
 
                                 res = $"Found items:{found}";
                             }
@@ -595,6 +740,8 @@ namespace PixelWorldsServer2.Networking.Server
 
                     case "/seed":
 
+                        // No seed command exists in this version — do not invent one.
+                        res = "That command is not available in this version of the server.";
                         break;
 
                     case "/item":
@@ -604,8 +751,11 @@ namespace PixelWorldsServer2.Networking.Server
                         }
                         else
                         {
-                            int id;
-                            int.TryParse(tokens[1], out id);
+                            if (!int.TryParse(tokens[1], out int id))
+                            {
+                                res = "Invalid item ID. Please provide a whole number, e.g. /item 1";
+                                break;
+                            }
 
                             var it = ItemDB.GetByID(id);
 
@@ -615,12 +765,12 @@ namespace PixelWorldsServer2.Networking.Server
                             }
                             else
                             {
-                                
                                 if (Shop.ContainsItem(id))
                                 {
                                     res = "This item must be bought!";
                                     break;
                                 }
+
                                 p.world.Drop(id, 999, p.Data.PosX, p.Data.PosY);
 
                                 res = @$"Given 999 {it.name}  (ID {id}).";
@@ -1446,6 +1596,72 @@ namespace PixelWorldsServer2.Networking.Server
             resp[MsgLabels.SequencingInterval] = 60;
 
             client.Send(resp);
+        }
+    }
+
+    /// <summary>
+    /// Secure password storage for the SQLite-backed account table.
+    /// Passwords are hashed with PBKDF2-HMAC-SHA256 (per-player salt). The
+    /// stored value uses the format "PH1$<iterations>$<saltBase64>$<hashBase64>"
+    /// so legacy plaintext passwords (from before this change) can still be
+    /// verified while new registrations are always hashed.
+    /// </summary>
+    internal static class PasswordHelper
+    {
+        private const string Prefix = "PH1$";
+        private const int Iterations = 100_000;
+        private const int SaltBytes = 16;
+        private const int HashBytes = 32;
+
+        public static string HashPassword(string password)
+        {
+            byte[] salt = RandomNumberGenerator.GetBytes(SaltBytes);
+            byte[] hash = Rfc2898DeriveBytes.Pbkdf2(
+                Encoding.UTF8.GetBytes(password),
+                salt,
+                Iterations,
+                HashAlgorithmName.SHA256,
+                HashBytes);
+
+            return $"{Prefix}{Iterations}${Convert.ToBase64String(salt)}${Convert.ToBase64String(hash)}";
+        }
+
+        public static bool VerifyPassword(string password, string stored)
+        {
+            if (string.IsNullOrEmpty(stored))
+                return false;
+
+            // Legacy plaintext accounts: fall back to a direct compare so old
+            // accounts remain usable until they re-register.
+            if (!stored.StartsWith(Prefix, StringComparison.Ordinal))
+                return stored == password;
+
+            string[] parts = stored.Split('$');
+            if (parts.Length != 4)
+                return false;
+
+            if (!int.TryParse(parts[1], out int iterations) || iterations <= 0)
+                return false;
+
+            byte[] salt = Convert.FromBase64String(parts[2]);
+            byte[] expected = Convert.FromBase64String(parts[3]);
+
+            byte[] actual = Rfc2898DeriveBytes.Pbkdf2(
+                Encoding.UTF8.GetBytes(password),
+                salt,
+                iterations,
+                HashAlgorithmName.SHA256,
+                expected.Length);
+
+            // Constant-time comparison to avoid timing leaks.
+            if (actual.Length != expected.Length)
+                return false;
+
+            int result = 0;
+            for (int i = 0; i < actual.Length; i++)
+                result |= actual[i] ^ expected[i];
+
+            return result == 0;
         }
     }
 }
