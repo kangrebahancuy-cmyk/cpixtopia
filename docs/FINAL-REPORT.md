@@ -39,11 +39,28 @@ Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia` (belum di-commit/di-push
 | Anggota kelas yang dipanggil benar-benar ada | checker statis (receiver bertipe eksplisit, per-file) | **0 masalah** (setelah 1 bug nyata ditemukan & diperbaiki: `PlayerCommands.Execute` tidak ada) |
 | Kurung kurawal/kurung seimbang | scanner yang sadar komentar & string | 0 tidak seimbang |
 | Sisa kode lama | grep `System.Data.SQLite`, `netcoreapp3.1`, `TryPassCooldown`, `WREU`, `BcsU` | tidak ada sisa berbahaya |
-| Build Release | `scripts/build.sh` | **tidak bisa** — `dotnet` tidak ada di sandbox |
+| `dotnet restore PixelWorldsServer2.sln` | dijalankan **user** di Windows (.NET 10 SDK) | **SUCCEEDED** (2 warning NU1903) |
+| `dotnet build -c Release --no-restore -warnaserror` | dijalankan **user** | **FAILED — 9 error**, semuanya sudah diperbaiki (lihat §2a) |
+| Build Release di sandbox | `scripts/build.sh` | **tidak bisa** — `dotnet` tidak ada di sandbox |
 | Test suite | `scripts/test.sh` | **tidak bisa** — butuh `dotnet` |
 
 Checker statis tersebut di atas **bukan** pengganti compiler; tipe generic, resolusi overload dan
 konversi implisit tidak diperiksa.
+
+### 2a. Umpan balik build nyata (Windows, .NET 10 SDK) — putaran 1
+
+`dotnet restore` sukses. `dotnet build -c Release --warnaserror` gagal dengan 9 error; semuanya
+sudah diperbaiki:
+
+| Error | Penyebab | Perbaikan |
+| --- | --- | --- |
+| `NU1903` (server + tests) | `Microsoft.Data.Sqlite 10.0.0` menarik `SQLitePCLRaw.lib.e_sqlite3` 2.1.11 → SQLite < 3.50.2, CVE-2025-6965 (GHSA-2m69-gcr7-jv3q) | pin `SQLitePCLRaw.bundle_e_sqlite3` **2.1.12** (di luar rentang `<= 2.1.11`) di kedua csproj |
+| `CS0114` `BSONArray.Contains` hides `BSONValue.Contains` | member virtual di kode BSON lama | `public override bool Contains(...)` |
+| `CS0660`/`CS0661` `BSONValue` defines `==`/`!=` but no `Equals`/`GetHashCode` | sama | tambah `override Equals`/`GetHashCode` yang tetap identity-based (perilaku tidak berubah) |
+| `CS0246` `SQLiteManager` not found (×4, `AccountHelper.cs`) | file baru memanggil tipe di namespace `PixelWorldsServer2.Database` tanpa `using` | tambah `using PixelWorldsServer2.Database;` |
+
+Status build tetap **BLOCKED sampai rebuild dijalankan** — perbaikan ini belum diverifikasi oleh
+compiler di sandbox ini.
 
 ---
 

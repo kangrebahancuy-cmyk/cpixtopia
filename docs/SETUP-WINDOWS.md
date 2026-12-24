@@ -95,11 +95,18 @@ dotnet restore PixelWorldsServer2.sln
 dotnet build PixelWorldsServer2.sln -c Release --no-restore -warnaserror
 ```
 
-Kalau berhasil, akan ada:
+Kalau berhasil, akan ada (cek dengan `dir`):
+
+```bat
+dir PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe
+```
 
 ```
 PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe
 ```
+
+> **Penting:** kalau build masih `failed`, file `.exe` **tidak ada**, jadi menjalankannya akan
+> menghasilkan `'PixelWorldsServer2.exe' is not recognized`. Selesaikan semua error build dulu.
 
 Jalankan test suite (opsional tapi disarankan):
 
@@ -150,12 +157,16 @@ Manual:
 dotnet run --project PixelWorldsServer2\PixelWorldsServer2.csproj -c Release -- --root "%CD%"
 ```
 
-Atau langsung dari hasil build (tidak perlu SDK lagi):
+Atau langsung dari hasil build (tidak perlu SDK lagi). `--root` **harus** menunjuk folder yang
+berisi `items.txt`, `player.dat`, dan `config.txt` — yaitu folder repo Anda (contoh di sini
+`D:\cpixtopia`):
 
 ```bat
-cd PixelWorldsServer2\bin\Release\net10.0
-PixelWorldsServer2.exe --root C:\PWServer\cpixtopia
+cd /d D:\cpixtopia\PixelWorldsServer2\bin\Release\net10.0
+PixelWorldsServer2.exe --root D:\cpixtopia
 ```
+
+Kalau folder repo dan folder build berbeda drive/folder, path `--root` tetap ke folder repo.
 
 Kalau startup berhasil, console akan menampilkan konfigurasi, versi, dan:
 
@@ -296,6 +307,9 @@ command `save` lalu copy). Semua data player (gems, bytecoins, rank, inventory, 
 | --- | --- |
 | `'dotnet' is not recognized` | SDK belum terpasang atau PATH belum refresh → install .NET 10 SDK, buka terminal baru |
 | `error NETSDK1045: ... does not support targeting .NET 10.0` | SDK yang terpasang lebih lama → `dotnet --list-sdks`, install SDK 10 |
+| `warning NU1903: Package 'SQLitePCLRaw.lib.e_sqlite3' ... has a known high severity vulnerability` lalu build gagal (`-warnaserror`) | paket transitif 2.1.11 membawa SQLite < 3.50.2 (CVE-2025-6965). Repo ini sudah mem-pin `SQLitePCLRaw.bundle_e_sqlite3` **2.1.12**; kalau masih muncul, pakai cache lama → `dotnet nuget locals all --clear` lalu `dotnet restore PixelWorldsServer2.sln --force` |
+| `'PixelWorldsServer2.exe' is not recognized` | build belum sukses (lihat error di atas) atau Anda berada di folder yang salah. Exe ada di `<repo>\PixelWorldsServer2\bin\Release\net10.0\`; pastikan `dir PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe` menemukan filenya |
+| `--root C:\PWServer\cpixtopia` padahal repo ada di `D:\cpixtopia` | `--root` menunjuk folder data. Pakai path repo yang benar: `--root D:\cpixtopia` (folder yang berisi `items.txt`/`player.dat`/`config.txt`) |
 | `NU1301` / restore gagal | tidak ada internet atau proxy memblokir NuGet → coba `dotnet nuget list source`, sementara pakai jaringan lain |
 | Console: **port 10001 sudah dipakai** dan proses langsung **exit code 1** | port dipakai proses lain → `netstat -ano | findstr :10001` lalu `taskkill /PID <pid> /F`, atau jalankan `scripts\run.bat --port 10002` (dan arahkan client ke port itu) |
 | Client "connecting..." terus, log server kosong | firewall / port forward / IP salah; cek `netstat -ano | findstr :10001` dan rule firewall |

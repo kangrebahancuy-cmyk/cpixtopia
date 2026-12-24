@@ -277,3 +277,6 @@ total (dua kelas berbeda, dua jalur berbeda).
 | 21 | client v103 menolak login ("versi tidak didukung") | server menjawab `VN` = 92 | default `gameversion` = 103 (sama dengan `example/Pixel-Worlds-Server-main`) |
 | 22 | client tanpa Cognito tidak bisa login | logon menolak `GPd` tanpa `CoID` | `LoginByToken` + paket `LoginTokenUpdate` |
 | 23 | client v103 bisa kehilangan field (tutorial, camera zoom, dll.) | `pD` hanya berisi 7 field | `pD` = prototipe capture + 33 field v103 + override dari database |
+| 24 | build gagal: `error NU1903` (SQLitePCLRaw 2.1.11, CVE-2025-6965) | `Microsoft.Data.Sqlite 10.0.0` menarik `SQLitePCLRaw.lib.e_sqlite3` 2.1.11 yang membawa SQLite < 3.50.2 | pin `SQLitePCLRaw.bundle_e_sqlite3` **2.1.12** (di luar rentang terdampak, tetap mayor 2) di kedua csproj |
+| 25 | build gagal: `CS0114`, `CS0660`, `CS0661` di `Kernys.Bson/SimpleBSON.cs` | kode lama: `BSONArray.Contains` menyembunyikan member virtual; `BSONValue` punya `==`/`!=` tanpa `Equals`/`GetHashCode` | `override` pada `Contains`, tambah `Equals`/`GetHashCode` yang tetap memakai perbandingan referensi (perilaku tidak berubah) |
+| 26 | build gagal: `CS0246: SQLiteManager could not be found` di `AccountHelper.cs` | `SQLiteManager` ada di namespace `PixelWorldsServer2.Database`, file baru belum meng-import-nya | tambah `using PixelWorldsServer2.Database;` |
