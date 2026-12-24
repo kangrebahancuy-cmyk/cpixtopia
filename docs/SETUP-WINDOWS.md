@@ -264,11 +264,25 @@ Arti tiap kemungkinan:
   `GPd`) dan `login-pd.bin` (isi `pD`). Kirim keduanya untuk dianalisis.
 - **Ada `[WARN] Unhandled message '<ID>'`** tepat sebelum error → client menunggu jawaban paket
   yang belum diimplementasikan; itulah yang harus ditambahkan.
+- **Ada `[WARN] Invalid message count (...)`** → paket dari client ditolak parser (field `mc` tidak
+  terbaca), dan koneksi ditutup — inilah yang tampil di client sebagai `Critical login error...`.
+  Sejak versi ini server **tetap memproses** pesan yang ada di dalam paket itu (fallback) dan
+  menyimpan byte aslinya ke `rejected-packet.bin`. Baris log-nya sekarang juga menyebutkan tipe
+  BSON dan daftar key di paket itu, contoh:
+
+  ```
+  [WARN] Invalid message count (0, bson type Int32) from 127.0.0.1: keys=[mc,m0].
+  [WARN] Rejected packet (137 bytes) from 127.0.0.1 written to rejected-packet.bin: 89 00 00 00 ...
+  ```
+
+  Kirim baris itu + file `rejected-packet.bin` — dari situ struktur paket client bisa dibaca
+  persis.
 
 Data yang perlu dikirim kalau masih gagal:
 
 1. potongan console dari `Client connected` sampai pesan error (atau `log.txt`),
-2. file `login-gpd.bin` dan `login-pd.bin` (kalau ada),
+2. file `login-gpd.bin` dan `login-pd.bin` (kalau ada), serta `rejected-packet.bin` kalau ada
+   (byte mentah paket yang ditolak server),
 3. jenis client: **client v103 yang sudah dipatch** untuk private server (mis. yang dipakai
    `example/Pixel-Worlds-Server-main`) atau client resmi (Play Store / Steam)? Client resmi
    **tidak bisa** login ke private server karena melakukan autentikasi ke server Social First

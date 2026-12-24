@@ -57,7 +57,14 @@ namespace PixelWorldsServer2.Networking.Server
 
             if (!bObj.ContainsKey(MsgLabels.MessageCount))
             {
-                Util.LogWarning($"Invalid BSON packet (no '{MsgLabels.MessageCount}') from {client.GetIPString()}.");
+                Util.LogWarning($"Invalid BSON packet (no '{MsgLabels.MessageCount}') from {client.GetIPString()}: " +
+                                $"keys=[{string.Join(",", bObj.Keys)}].");
+
+                DumpRejectedPacket(client);
+
+                if (TryDispatchWithoutCounter(client, bObj))
+                    return;
+
                 client.DisconnectLater();
                 return;
             }
@@ -66,7 +73,21 @@ namespace PixelWorldsServer2.Networking.Server
 
             if (messageCount <= 0 || messageCount > MaxMessagesPerPacket)
             {
-                Util.LogWarning($"Invalid message count ({messageCount}) from {client.GetIPString()}.");
+                BsonHelper.TryGet(bObj, MsgLabels.MessageCount, out BSONValue counter);
+
+                Util.LogWarning($"Invalid message count ({messageCount}, bson type {counter?.valueType}) from " +
+                                $"{client.GetIPString()}: keys=[{string.Join(",", bObj.Keys)}].");
+
+                // A v103 client whose counter cannot be read used to be disconnected right here,
+                // which the client shows as "Critical login error...". The messages themselves
+                // are usually still in the packet, so dispatch them instead of dropping the
+                // session. Nothing is accepted that would not be accepted with a valid counter:
+                // the same dispatch, the same ID whitelist.
+                DumpRejectedPacket(client);
+
+                if (messageCount <= 0 && TryDispatchWithoutCounter(client, bObj))
+                    return;
+
                 client.DisconnectLater();
                 return;
             }
@@ -100,6 +121,112 @@ namespace PixelWorldsServer2.Networking.Server
                 {
                     Util.LogError($"Failed to handle message '{mID}' from {client.GetIPString()}: {ex.GetType().Name}: {ex.Message}");
                 }
+            }
+        }
+
+        /// <summary>
+        /// Stores the exact bytes of a packet that could not be processed (always, not only with
+        /// --trace): a rejected login packet is otherwise impossible to diagnose remotely.
+        /// </summary>
+        private static void DumpRejectedPacket(FeatherClient client)
+        {
+            try
+            {
+                byte[] payload = client.lastPayload;
+
+                if (payload == null || payload.Length == 0)
+                    return;
+
+                string file = "rejected-packet.bin";
+
+                File.WriteAllBytes(file, payload);
+
+                Util.LogWarning($"Rejected packet ({payload.Length} bytes) from {client.GetIPString()} written to {file}: " +
+                                Util.HexDump(payload, 256));
+            }
+            catch (Exception ex)
+            {
+                Util.LogWarning("Could not write the rejected packet: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Dispatches the message objects of a packet whose "mc" counter is missing/unreadable
+        /// ("m0".."mN"), or the packet itself when it is a single, unwrapped message.
+        /// Returns false when the packet contains nothing that can be dispatched.
+        /// </summary>
+        private bool TryDispatchWithoutCounter(FeatherClient client, BSONObject bObj)
+        {
+            int dispatched = 0;
+
+            for (int i = 0; i < MaxMessagesPerPacket; i++)
+            {
+                BSONObject mObj = BsonHelper.GetObject(bObj, $"m{i}");
+
+                if (mObj == null)
+                    break;
+
+                if (DispatchSingle(client, mObj, $"m{i} (no usable counter)"))
+                    dispatched++;
+            }
+
+            if (dispatched == 0 && BsonHelper.GetString(bObj, MsgLabels.MessageID, string.Empty).Length > 0)
+            {
+                if (DispatchSingle(client, bObj, "unwrapped message"))
+                    dispatched++;
+            }
+
+            if (dispatched == 0)
+            {
+                // Last resort: dispatch every embedded object that carries an "ID". The counter is
+                // only a loop bound, the message IDs are what drives the protocol, and Dispatch
+                // ignores everything it does not know.
+                foreach (BSONValue value in bObj.Values)
+                {
+                    if (value == null || value.valueType != BSONValue.ValueType.Object)
+                        continue;
+
+                    BSONObject candidate = value as BSONObject;
+
+                    if (candidate == null || BsonHelper.GetString(candidate, MsgLabels.MessageID, string.Empty).Length == 0)
+                        continue;
+
+                    if (DispatchSingle(client, candidate, "embedded message"))
+                        dispatched++;
+                }
+            }
+
+            if (dispatched == 0)
+            {
+                Util.LogWarning($"Packet from {client.GetIPString()} carried no usable message; closing the connection.");
+                return false;
+            }
+
+            Util.LogWarning($"Recovered {dispatched} message(s) from a packet of {client.GetIPString()} without a usable message counter.");
+            return true;
+        }
+
+        private bool DispatchSingle(FeatherClient client, BSONObject mObj, string where)
+        {
+            string mID = BsonHelper.GetString(mObj, MsgLabels.MessageID, string.Empty);
+
+            if (mID.Length == 0)
+            {
+                Util.LogWarning($"Message {where} has no ID (from {client.GetIPString()}).");
+                return false;
+            }
+
+            Player p = client.data == null ? null : ((Player.PlayerData)client.data).player;
+
+            try
+            {
+                Dispatch(client, p, mID, mObj);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Util.LogError($"Failed to handle message '{mID}' ({where}) from {client.GetIPString()}: {ex.GetType().Name}: {ex.Message}");
+                return false;
             }
         }
 

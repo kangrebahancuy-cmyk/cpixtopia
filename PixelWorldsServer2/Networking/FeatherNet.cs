@@ -75,6 +75,12 @@ namespace FeatherNet
         /// <summary>Link to the owner (PWServer).</summary>
         public object link = null;
 
+        /// <summary>
+        /// Raw payload of the last frame that arrived from this client. Used to dump a packet
+        /// that the server rejects, so the exact bytes can be inspected offline.
+        /// </summary>
+        public byte[] lastPayload = null;
+
         public int pingMul = FeatherDefaults.PING_MULTIPLIER;
 
         public FeatherClient(TcpClient client, FeatherServer server)
@@ -316,10 +322,12 @@ namespace FeatherNet
 
                     Interlocked.Exchange(ref lastResponseMs, FeatherUtil.GetTimeMs());
 
+                    lastPayload = payload;
+
                     if (PixelWorldsServer2.Util.Verbose)
                     {
                         PixelWorldsServer2.Util.Trace(
-                            $"<- {ipString} {frameLength}B {PixelWorldsServer2.Util.HexDump(payload, 96)}");
+                            $"<- {ipString} {frameLength}B {PixelWorldsServer2.Util.HexDump(payload, 4096)}");
                     }
 
                     BSONObject packet;

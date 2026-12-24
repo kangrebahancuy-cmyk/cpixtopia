@@ -109,8 +109,31 @@ Putaran 6 — uji in-game dengan client v103 (dilakukan user):
 Hasil: client berhenti di layar loading dengan pesan "Critical login error..."
 ```
 
-Status: **FAIL**. Pesan itu berasal dari client; penyebabnya belum bisa dipastikan tanpa log server.
-Karena itulah putaran ini menambahkan diagnostik `--trace` (paket masuk/keluar, bentuk `Tk`/`CoID`,
+Log server dari percobaan itu menunjukkan titik gagalnya dengan jelas:
+
+```
+Client connected from 127.0.0.1 (1 connection(s) open).
+Version check from 127.0.0.1 (answered 103).
+[WARN] Invalid message count (0) from 127.0.0.1.
+```
+
+Artinya: TCP + handshake versi **berhasil** (`VChk` dijawab 103), lalu paket berikutnya dari client
+(paket login, `GPd`) **ditolak parser** karena field `mc` (jumlah pesan) terbaca 0 → server menutup
+koneksi (`DisconnectLater`) → client menampilkan `Critical login error...` dan mengulang koneksi
+(pola berulang 15:38:04, 15:38:16, ...). Jadi ini **bug server**, bukan masalah client/Cognito.
+
+Perbaikan pada putaran ini:
+
+1. `mc` yang tidak terbaca **tidak lagi langsung memutus koneksi**: pesan di dalam paket
+   (`m0..mN`, atau paket tanpa wrapper, atau objek bersarang yang punya `ID`) tetap di-dispatch.
+2. Peringatan log sekarang menyebut **tipe BSON** `mc` dan daftar key paket, contoh
+   `Invalid message count (0, bson type Int32) ... keys=[mc,m0]`.
+3. Byte mentah paket yang ditolak selalu disimpan ke `rejected-packet.bin` (tanpa perlu `--trace`).
+4. `--trace` mencetak hex seluruh payload (bukan 96 byte pertama) untuk paket kecil.
+
+Status: **FAIL** sampai paket client yang sebenarnya bisa dibaca dari `rejected-packet.bin`.
+
+Selain itu putaran ini menambahkan diagnostik `--trace` (paket masuk/keluar, bentuk `Tk`/`CoID`,
 peringatan paket yang belum didukung, dump `login-gpd.bin`/`login-pd.bin`) dan prosedur diagnosis di
 [`SETUP-WINDOWS.md`](SETUP-WINDOWS.md) §8.1. Analisis statis yang sudah dilakukan: paket `GPd`
 balasan kita memuat **semua 89 field** `PlayerDataResponse` v103 (template `player.dat` 59 field +
