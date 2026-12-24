@@ -8,9 +8,9 @@ First ever Pixel Worlds Private Server (Can be validated by the date this repo w
 > Cognito maupun dengan token server (`LoginTokenUpdate`, gaya client di folder `example/`)
 > dua-duanya didukung. Panduan Windows: [`docs/SETUP-WINDOWS.md`](docs/SETUP-WINDOWS.md).
 >
-> **Status migrasi (.NET 10 / client v103):** source sudah dimigrasikan dan diperbaiki, **tetapi
-> belum pernah di-build atau dijalankan** di lingkungan tempat perubahan ini dibuat (tidak ada
-> .NET SDK). Baca [`docs/FINAL-REPORT.md`](docs/FINAL-REPORT.md) untuk status per persyaratan
+> **Status migrasi (.NET 10 / client v103):** Release build **hijau (0 warning, 0 error)** dan
+> test suite **39/39 lulus** (Windows 10/11 + .NET 10 SDK). Yang belum: uji in-game dengan client
+> v103. Baca [`docs/FINAL-REPORT.md`](docs/FINAL-REPORT.md) untuk status per persyaratan
 > (PASS / FAIL / NOT IMPLEMENTED / NOT TESTED / BLOCKED) dan
 > [`docs/MIGRATION-v103.md`](docs/MIGRATION-v103.md) untuk daftar perubahan + akar masalah setiap bug.
 

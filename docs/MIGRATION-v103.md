@@ -4,9 +4,9 @@ Dokumen ini menjelaskan **apa yang diaudit, apa yang diubah, mengapa diubah, dan
 dipertahankan**. Semua keputusan mengikuti aturan: audit dulu, jangan rewrite borongan, jangan
 hapus fitur, jangan ubah protokol/DB tanpa bukti.
 
-Status verifikasi ada di [`FINAL-REPORT.md`](FINAL-REPORT.md). Ringkasnya: **source sudah
-ditulis ulang/diperbaiki, tetapi belum pernah di-compile dan belum pernah dites dengan client
-v103 di dalam sandbox ini** (tidak ada .NET SDK, host `dotnet`/`nuget` diblokir).
+Status verifikasi ada di [`FINAL-REPORT.md`](FINAL-REPORT.md). Ringkasnya: **Release build hijau
+(0 warning, 0 error) dan 39/39 automated test lulus** di Windows + .NET 10 SDK; **uji in-game dengan
+client v103 belum dilakukan** (butuh client asli).
 
 ---
 
