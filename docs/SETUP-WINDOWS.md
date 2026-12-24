@@ -279,12 +279,31 @@ Arti tiap kemungkinan:
 
      Kalau client **tetap** gagal, masalahnya bukan isi `pD` kita. Kalau client **lanjut**,
      isi `pD` buatan kita yang perlu diperbaiki — kirim `login-pd.bin`.
-  3. **Uji ping**: server tidak lagi mengirim `p` 30-60x/detik (default sekarang 1x/detik), dan
-     ping bisa dimatikan total:
+  3. **Jangan matikan ping.** `p` dari server itu wajib: kalau ping dimatikan (`--no-ping`) client
+     diam setelah `ST` lalu diputus server karena timeout 15 detik. Default 1 ping/detik sudah benar
+     (`--ping-interval-ms`), dan `--no-ping` hanya alat diagnosis.
+  4. **Balasan `pD` bawaan sudah diperbaiki di 0.1.6.** Default sekarang **mode capture**: paket
+     `GPd` disusun dari balasan rekaman server asli (`player.dat`) — dokumen `pD` dikirim apa
+     adanya dan hanya identitas di level atas (`U`, `UN`, `rUN`) yang diisi dari akun kita. Ini
+     persis bentuk paket yang terbukti membuat client sampai ke lobby, jadi `--login-replay` tidak
+     perlu lagi. Data dari database (inventory, gems, koin, `slots`, field FTUE) hanya dikirim
+     kalau flag ini dipakai:
 
      ```bat
-     scripts\run.bat --trace --no-ping
+     scripts\run.bat --trace --pd-full
      ```
+
+     Kalau `--pd-full` membuat client berhenti lagi, laporkan — kita bagi per field. Jangan pakai
+     `--pd-full` saat ingin main normal sampai itu terbukti aman.
+- **(1)-(4) muncul, client sempat masuk lobby lalu memutus koneksi saat masuk world** (baris log
+  terakhir `-> ...B [GWC]`, `-> ...B [p,GSb]`, lalu `the client closed the connection`; di
+  `Player.log` ada `Destination array was not long enough` / `PACKET ERROR!`) → paket world kita
+  tidak cocok dengan client. Penyebab yang sudah diperbaiki di 0.1.6: ukuran world dulu dikirim
+  dengan key `WorldSizeSettings`, sedangkan client v103 membacanya dari **`WorldSizeSettingsType`**;
+  tanpa key itu client mengalokasikan array layer berukuran 0 lalu gagal menyalin 9600 byte data
+  blok. Build 0.1.6 mengirim **keduanya** (plus `WorldGravityMode`, `WorldRandomEvents`, dan
+  `WiringLayerHitBuffers` yang sebelumnya tidak pernah terkirim). Kalau masih gagal, jalankan
+  dengan `--trace` dan kirim 30 baris terakhir log server + 60 baris terakhir `Player.log`.
 - **Ada `[WARN] Unhandled message '<ID>'`** tepat sebelum error → client menunggu jawaban paket
   yang belum diimplementasikan; itulah yang harus ditambahkan.
 - **`{mc: 0}` (batch kosong) itu normal.** Client v103 memang mengirim BSON
@@ -472,7 +491,9 @@ command `save` lalu copy). Semua data player (gems, bytecoins, rank, inventory, 
 | Client menampilkan **`Critical login error...`** | pesan dari client; penyebabnya harus ditentukan dari log server → jalankan `scripts\run.bat --trace` dan ikuti tabel di **bagian 8.1** |
 | Client stuck setelah login, tidak masuk lobby | client gagal di tahap Cognito (sisi client), atau client bukan v103 → pakai client yang sama dengan `example/Pixel-Worlds-Server-main` |
 | Log berhenti di `GPd answered ...` lalu client kirim `ST` dan disconnect tiap ±1 detik | client menolak balasan `GPd`. Lihat log client (`%USERPROFILE%\AppData\LocalLow\Kukouri\Pixel Worlds\Player.log`), lalu uji `scripts\run.bat --trace --login-replay` (pakai balasan rekaman dari `player.dat`) — lihat 8.1 |
-| Terlalu banyak baris `36B [p]` di log | build lama mengirim satu ping per tick (30-60/detik). Build sekarang: maksimal 1 ping/detik (`--ping-interval-ms`, atau `--no-ping`) |
+| Terlalu banyak baris `36B [p]` di log | build lama mengirim satu ping per tick (30-60/detik). Build sekarang: maksimal 1 ping/detik (`--ping-interval-ms`). Jangan pakai `--no-ping` untuk main normal — tanpa ping client diputus |
+| Client sampai lobby, lalu `client closed the connection` tepat setelah `[GWC]` dan di `Player.log` ada `Destination array was not long enough` | paket world tidak sesuai client v103. 0.1.6 mengirim `WorldSizeSettingsType` + `WiringLayerHitBuffers` + `WorldGravityMode`; pastikan log memuat `Version 0.1.6` dan build features `world-size-settings-type` |
+| Inventory/gems di client tidak sama dengan database | default 0.1.6 memakai mode capture (isi `pD` rekaman). Jalankan dengan `--pd-full` untuk data dari database |
 | `Could not open the SQLite database` | folder read-only / file DB terkunci antivirus atau OneDrive → pindahkan folder ke `C:\PWServer` di luar OneDrive |
 | `player.dat has no pD document` (warning) | `player.dat` tidak ada/rusak → pastikan file asli dari repo ada di folder `--root` |
 | World tidak bisa dibuka / kosong | folder `maps\` tidak bisa ditulis → cek izin folder; file rusak otomatis di-rename `.corrupt` dan world dibuat ulang |
@@ -560,7 +581,8 @@ tidak berubah pada migrasi .NET 10 ini.
 | Jalankan dengan **trace paket** (diagnosis login) | `scripts\run.bat --trace` |
 | Jawab `VChk` dengan versi lain (uji cepat) | `scripts\run.bat --game-version 92` |
 | Uji balasan `GPd` rekaman dari server asli | `scripts\run.bat --trace --login-replay` |
-| Matikan keep-alive `p` dari server | `scripts\run.bat --no-ping` |
+| Kirim data player dari database (inventory, gems, FTUE) | `scripts\run.bat --trace --pd-full` |
+| Matikan keep-alive `p` dari server (hanya diagnosis, client akan diputus) | `scripts\run.bat --no-ping` |
 | Atur interval keep-alive `p` (ms) | `scripts\run.bat --ping-interval-ms 2000` |
 | Fix `Critical login error...` (client PC) | `scripts\fix-client-login.bat` (lihat 8.2) |
 | Matikan fix registry otomatis | `scripts\run.bat --no-client-identity` |

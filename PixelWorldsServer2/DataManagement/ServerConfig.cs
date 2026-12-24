@@ -40,6 +40,15 @@ namespace PixelWorldsServer2.DataManagement
         /// <summary>Diagnostic switch (--login-replay): answer GPd with the captured reply in player.dat.</summary>
         public bool ReplayLogonReply = false;
 
+        /// <summary>
+        /// --pd-full: send the complete database backed player data document (inventory, coins,
+        /// gems, slots, tutorial/FTUE fields, ...). Off by default: the client of this build only
+        /// leaves its logon screen when it receives the plain captured document, so the default
+        /// reply is "capture" mode - the captured pD forwarded unchanged, with U/UN/rUN filled in
+        /// from our account.
+        /// </summary>
+        public bool FullPlayerData = false;
+
         public const int DefaultPingIntervalMs = 1000;
         public int MaxPlayers = 200;
 
@@ -53,6 +62,7 @@ namespace PixelWorldsServer2.DataManagement
             sb.AppendLine($"\tMax players: {MaxPlayers}");
             sb.AppendLine($"\tAutosave interval: {AutoSaveIntervalSeconds}s");
             sb.AppendLine($"\tPing interval: {(PingIntervalMs > 0 ? PingIntervalMs + "ms" : "disabled")}");
+            sb.AppendLine($"\tPlayer data: {(FullPlayerData ? "full (database backed)" : "capture (minimal, client compatible)")}");
             sb.AppendLine($"\tBeta message: {EnableBetaMessage}");
             sb.AppendLine($"\tDiscord bot: {EnableDiscordBot}");
             return sb.ToString();

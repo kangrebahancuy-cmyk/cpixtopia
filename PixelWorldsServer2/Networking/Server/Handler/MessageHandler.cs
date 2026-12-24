@@ -815,32 +815,67 @@ namespace PixelWorldsServer2.Networking.Server
                 Util.LogWarning("--login-replay: player.dat contains no captured GPd reply, building the reply instead.");
             }
 
-            BSONObject pd = ClonePlayerData(GetPlayerDataPrototype());
+            bool fullPlayerData = pServer.Config != null && pServer.Config.FullPlayerData;
 
-            pd[MsgLabels.PlayerData.ByteCoinAmount] = p.Data.Coins;
-            pd[MsgLabels.PlayerData.GemsAmount] = p.Data.Gems;
-            pd[MsgLabels.PlayerData.Username] = p.Data.Name.ToUpperInvariant();
-            pd[MsgLabels.PlayerData.PlayerOPStatus] = (int)p.pSettings.GetHighestRank();
-            pd[MsgLabels.PlayerData.InventorySlots] = PlayerInventory.MaxSlots;
-            pd[MsgLabels.PlayerData.inventoryBinary] = p.Data.Inventory.Serialize();
-            pd["tutorialState"] = 3;
-            pd["spots"] = GetSpots(p.Data.Inventory);
+            // The captured reply of the original server (player.dat -> m0) is the packet this client
+            // accepts, so it is the base of every answer: only the identity fields and the pD
+            // document are replaced. That keeps Email/EmailVerified/WN/BPl/NV/WV/Wo exactly in the
+            // shape the client verified against.
+            BSONObject resp = ClonePlayerData(GetCapturedLogonReply());
 
-            EnsureV103PlayerDataFields(pd);
-
-            BSONObject resp = new BSONObject();
             resp[MsgLabels.MessageID] = MsgLabels.Ident.GetPlayerData;
             resp[MsgLabels.UserID] = p.Data.UserID.ToString("X8");
             resp["UN"] = p.Data.Name.ToUpperInvariant();
             resp["rUN"] = p.Data.Name;
+
+            if (!resp.ContainsKey("Email"))
+                resp["Email"] = p.IsUnregistered() ? "Register via /register!" : "Registered!";
+
+            if (!resp.ContainsKey("EmailVerified"))
+                resp["EmailVerified"] = !p.IsUnregistered();
+
+            if (!resp.ContainsKey("WN"))
+                resp["WN"] = new List<string>();
+
+            if (!resp.ContainsKey("BPl"))
+                resp["BPl"] = 0;
+
+            if (!resp.ContainsKey("NV"))
+                resp["NV"] = 62;
+
+            if (!resp.ContainsKey("WV"))
+                resp["WV"] = 225;
+
+            if (!resp.ContainsKey("Wo"))
+                resp["Wo"] = string.Empty;
+
+            BSONObject pd = ClonePlayerData(GetPlayerDataPrototype());
+
+            if (fullPlayerData)
+            {
+                pd[MsgLabels.PlayerData.ByteCoinAmount] = p.Data.Coins;
+                pd[MsgLabels.PlayerData.GemsAmount] = p.Data.Gems;
+                pd[MsgLabels.PlayerData.Username] = p.Data.Name.ToUpperInvariant();
+                pd[MsgLabels.PlayerData.PlayerOPStatus] = (int)p.pSettings.GetHighestRank();
+                pd[MsgLabels.PlayerData.InventorySlots] = PlayerInventory.MaxSlots;
+                pd[MsgLabels.PlayerData.inventoryBinary] = p.Data.Inventory.Serialize();
+                pd["tutorialState"] = 3;
+                pd["spots"] = GetSpots(p.Data.Inventory);
+
+                EnsureV103PlayerDataFields(pd);
+
+                resp["Email"] = p.IsUnregistered() ? "Register via /register!" : "Registered!";
+                resp["EmailVerified"] = !p.IsUnregistered();
+            }
+            else
+            {
+                // Capture mode (default): the pD document is sent exactly as captured from the
+                // original server (it carries no user name at all, the client uses the top level
+                // "UN"). Every injected field and every overridden value is opt-in via --pd-full,
+                // because this client stops after the logon packet when it receives them.
+            }
+
             resp[MsgLabels.PlayerDataBinary] = SimpleBSON.Dump(pd);
-            resp["Email"] = p.IsUnregistered() ? "Register via /register!" : "Registered!";
-            resp["EmailVerified"] = true;
-            resp["WN"] = new List<string>();
-            resp["BPl"] = 0;
-            resp["NV"] = 62;
-            resp["WV"] = 225;
-            resp["Wo"] = string.Empty;
 
             p.isInGame = true;
             p.isLoadingWorld = false;
@@ -860,7 +895,7 @@ namespace PixelWorldsServer2.Networking.Server
 
             Util.Log($"Player '{p.Data.Name}' (ID {userID}) logged in from {ip}.");
 
-            Util.Trace($"GPd answered: U={resp[MsgLabels.UserID].stringValue}, pD={resp[MsgLabels.PlayerDataBinary].binaryValue.Length} bytes/{pd.Count} fields, UN={resp["UN"].stringValue}.");
+            Util.Trace($"GPd answered: U={resp[MsgLabels.UserID].stringValue}, pD={resp[MsgLabels.PlayerDataBinary].binaryValue.Length} bytes/{pd.Count} fields, UN={resp["UN"].stringValue}, mode={(fullPlayerData ? "full" : "capture")}.");
         }
 
         // ------------------------------------------------------------------ worlds

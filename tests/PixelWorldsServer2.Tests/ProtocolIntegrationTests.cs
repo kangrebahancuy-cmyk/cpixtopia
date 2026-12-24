@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Threading;
 using Kernys.Bson;
 using PixelWorldsServer2.DataManagement;
@@ -35,6 +37,7 @@ namespace PixelWorldsServer2.Tests
             tests.Add(new TestCase("integration/token login without Cognito (reference v103 client)", TokenLoginFlow));
             tests.Add(new TestCase("integration/pings are throttled to the configured interval", PingsAreThrottled));
             tests.Add(new TestCase("integration/--no-ping sends no ping at all", PingsCanBeDisabled));
+            tests.Add(new TestCase("integration/default GPd reply keeps the captured packet shape", CapturePlayerDataMode));
         }
 
         // ------------------------------------------------------------------ helpers
@@ -159,9 +162,72 @@ namespace PixelWorldsServer2.Tests
                     Check.Equal(80, BsonHelper.GetInt(size, "WorldSizeX", 0), "world width");
                     Check.Equal(60, BsonHelper.GetInt(size, "WorldSizeY", 0), "world height");
 
+                    // The v103 client reads the size from "WorldSizeSettingsType"; without it the
+                    // layer arrays it allocates are empty and loading the world throws.
+                    BSONObject sizeType = BsonHelper.GetObject(world, "WorldSizeSettingsType");
+                    Check.NotNull(sizeType, "the payload carries the v103 WorldSizeSettingsType block");
+                    Check.Equal(80, BsonHelper.GetInt(sizeType, "WorldSizeX", 0), "v103 world width");
+                    Check.Equal(60, BsonHelper.GetInt(sizeType, "WorldSizeY", 0), "v103 world height");
+
+                    BSONObject gravity = BsonHelper.GetObject(world, "WorldGravityMode");
+                    Check.NotNull(gravity, "the payload carries WorldGravityMode");
+                    Check.Equal(0, BsonHelper.GetInt(gravity, "GM", -1), "gravity mode normal");
+
+                    // 80 * 60 tiles, two bytes per layer entry.
+                    Check.Equal(9600, BsonHelper.GetBinary(world, "BlockLayer").Length, "block layer size");
+
+                    string[] hitBuffers = { "BlockLayerHitBuffers", "BackgroundLayerHitBuffers", "WaterLayerHitBuffers", "WiringLayerHitBuffers" };
+
+                    foreach (string hitBuffer in hitBuffers)
+                    {
+                        BSONValue buffer = null;
+                        Check.True(world.TryGetValue(hitBuffer, out buffer), "the payload carries " + hitBuffer);
+                        Check.NotNull(buffer, hitBuffer + " is not null");
+                        Check.Equal(4800, buffer.int32ListValue.Count, hitBuffer + " has one entry per tile");
+                    }
+
                     // The world has to exist in memory now.
                     Check.NotNull(harness.Server.GetWorldManager().GetByName("TUTORIAL2"), "the world is loaded on the server");
                 }
+            }
+        }
+
+        /// <summary>
+        /// The shipped default (capture mode) has to answer with the same packet shape that was
+        /// captured from the original server: pD is forwarded unchanged and only the identity
+        /// fields (U/UN/rUN) come from our account. This is the combination the v103 client was
+        /// confirmed to accept.
+        /// </summary>
+        private static void CapturePlayerDataMode()
+        {
+            using (ServerHarness harness = ServerHarness.Start(fullPlayerData: false))
+            using (TestClient client = new TestClient(harness.Port))
+            {
+                BSONObject login = client.Login();
+                Check.NotNull(login, "the server has to answer GPd");
+
+                string[] capturedKeys = { "ID", "U", "UN", "pD", "Email", "EmailVerified", "rUN", "WN", "BPl", "NV", "WV", "Wo" };
+
+                foreach (string key in capturedKeys)
+                {
+                    Check.True(BsonHelper.Has(login, key), "the GPd reply contains the captured key '" + key + "'");
+                }
+
+                BSONObject captured = SimpleBSON.Load(File.ReadAllBytes("player.dat").Skip(4).ToArray())["m0"] as BSONObject;
+                Check.NotNull(captured, "player.dat contains the captured GPd reply");
+                BSONObject capturedData = SimpleBSON.Load(BsonHelper.GetBinary(captured, "pD"));
+
+                BSONObject pd = LoginPayload(login);
+
+                Check.Equal(capturedData.Count, pd.Count, "capture mode does not inject extra pD fields");
+
+                foreach (string key in capturedData.Keys)
+                {
+                    Check.True(pd.ContainsKey(key), "the captured pD field '" + key + "' is passed through");
+                }
+                Check.Equal(BsonHelper.GetInt(captured, "NV", 0), BsonHelper.GetInt(login, "NV", 0), "NV is passed through unchanged");
+                Check.Equal(BsonHelper.GetString(captured, "Wo", "-"), BsonHelper.GetString(login, "Wo", "-"), "Wo is passed through unchanged");
+                Check.Equal(client.UserID.ToString("X8"), BsonHelper.GetString(login, "U", string.Empty), "U carries our account id");
             }
         }
 

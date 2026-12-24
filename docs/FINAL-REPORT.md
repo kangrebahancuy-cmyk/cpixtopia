@@ -271,6 +271,44 @@ Perbaikan putaran ini (versi **0.1.5**):
    hanya fungsi yang tidak pernah dipanggil).
 5. Dua test baru: ping dibatasi sesuai interval, dan `--no-ping` benar-benar tidak mengirim ping.
 
+## Putaran 14 (0.1.6) — login & lobby PASS, world packet diperbaiki
+
+Hasil uji user pada `0.1.5` mengubah gambaran sepenuhnya:
+
+| Fakta (log `0.1.5`) | Kesimpulan |
+| --- | --- |
+| dengan `GPd` normal (tanpa `--login-replay`) client mengirim `ST`, `WREU`, `BcsU`, `ULS`, `iEC`, `gLSI`, `TTjW` | **login PASS tanpa flag**; hipotesis "pD kita ditolak" di putaran 13 salah untuk build ini |
+| screenshot: masuk Pixel Station, daftar world, `Loading..` setelah Join | **lobby / world list PASS** |
+| server menulis `Serializing world 'PIXELSTATION' with width: 80 and height: 60.`, mengirim `[GWC]` 2803 B lalu `[p,GSb]`, dan **client langsung menutup koneksi** | paket world kita tidak diterima client — bukan masalah timing |
+| dengan `--no-ping` client diam setelah `ST` lalu diputus (timeout 15 s) | `p` dari server **wajib**; `--no-ping` hanya alat diagnosis |
+| `Player.log` client: `Destination array was not long enough. Check destIndex and length, and the array's lower bounds` + `PACKET ERROR!` | client mengalokasikan array layer berukuran salah lalu gagal menyalin data dunia |
+
+Perbaikan putaran ini (versi **0.1.6**):
+
+1. **`WorldSizeSettingsType`** — client v103 membaca ukuran world dari key ini (lihat
+   `example/Pixel-Worlds-Server-main/.../GetWorldResponse.cs` dan
+   `example/fix-critical=login/.../GetWorldResponse.cs`); server lama hanya mengirim
+   `WorldSizeSettings`. Tanpa key itu world dianggap 0x0, array layer kosong, dan
+   `BlockLayer` (9600 B) tidak muat → persis pesan `Destination array was not long enough`.
+   Sekarang **keduanya** dikirim.
+2. **`WorldGravityMode {GM:0}`** dan **`WorldRandomEvents {Count:0}`** ditambahkan mengikuti
+   bentuk paket referensi v103.
+3. **`WiringLayerHitBuffers`** — bug lama menulis key `WiringLayerHits` dua kali, sehingga hit
+   buffer layer wiring tidak pernah terkirim. Diperbaiki + dijaga test.
+4. **Balasan `GPd` default = mode capture** — paket `GPd` disusun dari rekaman server asli
+   (`player.dat`): `pD` dikirim apa adanya (50 field, tanpa `UN` — persis seperti balasan yang
+   membuat client sampai lobby), hanya `U`/`UN`/`rUN` diisi dari akun kita. Jalur lengkap
+   (inventory/koin/gems/`slots`/FTUE dari database) tetap tersedia lewat **`--pd-full`**, yang
+   sekarang menjadi alat bisection: bedanya dengan mode capture hanya isi `pD`.
+5. Test baru: paket `GWC` harus memuat `WorldSizeSettingsType` (80x60), `WorldGravityMode`, dan
+   keempat `*HitBuffers` dengan 4800 entri.
+
+Status: **in-game belum PASS — menunggu uji user pada `0.1.6`.**
+Login + lobby/world-list: **PASS** (build `0.1.5`, tanpa flag, ping 1/detik).
+Masuk world: **FAIL** pada `0.1.5` (client memutus koneksi tepat setelah `GWC`); perbaikan di atas
+belum diverifikasi karena sandbox ini tidak punya `dotnet` SDK. Dokumentasi **tidak** mengklaim
+in-game PASS.
+
 Status: **FAIL (tahap baru)**. Build & test: menunggu hasil build user pada `0.1.5`.
 Login sisi server: **PASS** (VChk + GPd + account + save). Masuk lobby/in-game: **FAIL** —
 client menutup koneksi tepat setelah `ST`; penyebab berikutnya harus ditentukan dari

@@ -32,8 +32,8 @@ namespace PixelWorldsServer2
         /// is the single most common reason for "the fix did not change anything".
         /// </summary>
         private const string BuildFeatures =
-            "Build features: client-login-registry-fix, empty-batch-ok, no-pre-login-ping, ping-throttle, --game-version, --login-replay, --no-ping, --trace, --no-client-identity";
-        private const string Version = "0.1.5";
+            "Build features: client-login-registry-fix, empty-batch-ok, no-pre-login-ping, ping-throttle, --game-version, --login-replay, --no-ping, --pd-full, world-size-settings-type, --trace, --no-client-identity";
+        private const string Version = "0.1.6";
 
         private static int Main(string[] args)
         {
@@ -87,6 +87,12 @@ namespace PixelWorldsServer2
                 {
                     config.ReplayLogonReply = true;
                     Util.LogWarning("--login-replay is ON: GPd is answered with the captured packet from player.dat. Diagnostic only.");
+                }
+
+                if (options.FullPlayerData)
+                {
+                    config.FullPlayerData = true;
+                    Util.LogWarning("--pd-full is ON: GPd answers with the full database backed player data document.");
                 }
 
                 if (options.GameVersion.HasValue)
@@ -360,6 +366,8 @@ namespace PixelWorldsServer2
             Console.WriteLine("  --ping-interval-ms <n>  Minimum time between two 'p' keep-alives per client (default 1000)");
             Console.WriteLine("  --no-ping        Never send 'p' keep-alives (same as --ping-interval-ms 0)");
             Console.WriteLine("  --login-replay   Diagnostic: answer GPd with the captured reply from player.dat");
+            Console.WriteLine("  --pd-full        Send the database backed player data (inventory, coins, gems, FTUE)");
+            Console.WriteLine("                   instead of the minimal capture compatible document (default)");
             Console.WriteLine("  --no-client-identity");
             Console.WriteLine("                   Do not touch the Pixel Worlds client registry (see docs/SETUP-WINDOWS.md 8.2)");
             Console.WriteLine("  --help           Show this help");
@@ -378,6 +386,7 @@ namespace PixelWorldsServer2
             public bool SkipClientIdentityFix;
             public int? GameVersion;
             public int? PingIntervalMs;
+            public bool FullPlayerData;
             public bool ReplayLogon;
 
             public static StartupOptions Parse(string[] args)
@@ -450,6 +459,10 @@ namespace PixelWorldsServer2
 
                         case "--login-replay":
                             options.ReplayLogon = true;
+                            break;
+
+                        case "--pd-full":
+                            options.FullPlayerData = true;
                             break;
 
                         case "--game-version":

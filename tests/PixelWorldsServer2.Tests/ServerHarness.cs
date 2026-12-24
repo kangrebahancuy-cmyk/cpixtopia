@@ -49,7 +49,7 @@ namespace PixelWorldsServer2.Tests
             return root;
         }
 
-        public static ServerHarness Start(string existingRoot = null)
+        public static ServerHarness Start(string existingRoot = null, bool fullPlayerData = true)
         {
             string root = string.IsNullOrEmpty(existingRoot) ? CreateRoot() : existingRoot;
 
@@ -67,6 +67,10 @@ namespace PixelWorldsServer2.Tests
             config.GameVersion = ServerConfig.DefaultProtocolVersion;
             config.EnableDiscordBot = false;
             config.MaxQueuedEventsPerPlayer = 256;
+
+            // Most tests cover the database backed player data document (inventory, gems, ...).
+            // The shipped default is the minimal capture compatible reply (see --pd-full).
+            config.FullPlayerData = fullPlayerData;
 
             PWServer server = new PWServer(0, config);
 

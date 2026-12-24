@@ -357,7 +357,10 @@ namespace PixelWorldsServer2.World
             wObj["BlockLayerHitBuffers"] = layerHitBuffers[0];
             wObj["BackgroundLayerHitBuffers"] = layerHitBuffers[1];
             wObj["WaterLayerHitBuffers"] = layerHitBuffers[2];
-            wObj["WiringLayerHits"] = layerHitBuffers[3];
+
+            // This used to write "WiringLayerHits" a second time, so the wiring hit buffers were
+            // never sent and the client received the hit array twice.
+            wObj["WiringLayerHitBuffers"] = layerHitBuffers[3];
 
             // change to template null count for optimization soon...
             BSONObject wLayoutType = new BSONObject();
@@ -373,7 +376,7 @@ namespace PixelWorldsServer2.World
             BSONObject wSizeSettings = new BSONObject();
             wSizeSettings["WorldSizeX"] = width; wSizeSettings["WorldSizeY"] = height;
             BSONObject wGravityMode = new BSONObject();
-            wGravityMode["Count"] = 0;
+            wGravityMode["GM"] = 0; // v103 reads the gravity mode from "GM", not from "Count"
             BSONObject wRatings = new BSONObject();
             wRatings["Count"] = 0;
             BSONObject wRaceScores = new BSONObject();
@@ -387,8 +390,17 @@ namespace PixelWorldsServer2.World
             wObj["WorldMusicIndex"] = wMusicSettings;
             wObj["WorldStartPoint"] = wStartPoint;
             wObj["WorldItemId"] = 0;
+
+            // The v103 client reads the world size from "WorldSizeSettingsType" (see
+            // example/Pixel-Worlds-Server-main -> GetWorldResponse). Sending only
+            // "WorldSizeSettings" leaves the client with a 0x0 world, and the layer arrays it
+            // then copies into are zero length - which is exactly the client side
+            // "Destination array was not long enough" crash on world load. Both keys are sent so
+            // older readers keep working.
+            wObj["WorldSizeSettingsType"] = wSizeSettings;
             wObj["WorldSizeSettings"] = wSizeSettings;
-            //wObj["WorldGravityMode"] = wGravityMode;
+
+            wObj["WorldGravityMode"] = wGravityMode;
             wObj["WorldRatingsKey"] = wRatings;
             wObj["WorldItemId"] = 1;
             wObj["InventoryId"] = 1;
@@ -406,6 +418,10 @@ namespace PixelWorldsServer2.World
 
             wObj["PlantedSeeds"] = pObj;
             wObj["Collectables"] = cObj;
+
+            BSONObject wRandomEvents = new BSONObject();
+            wRandomEvents["Count"] = 0;
+            wObj["WorldRandomEvents"] = wRandomEvents;
 
             return wObj;
         }
