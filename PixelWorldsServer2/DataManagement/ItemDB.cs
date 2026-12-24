@@ -187,11 +187,29 @@ namespace PixelWorldsServer2.DataManagement
                         continue;
 
                     string name = item.name.ToLowerInvariant();
+                    string[] nameWords = name.Split(new char[] { ' ', '\t', '-', '_' }, StringSplitOptions.RemoveEmptyEntries);
                     bool matchesAll = true;
 
                     foreach (string word in words)
                     {
-                        if (!name.Contains(word))
+                        // Every query word has to appear in the name, either anywhere inside it
+                        // ("wood" in "wooden door") or as the beginning of one of its words
+                        // ("dor" -> "door"). This keeps the historical prefix behaviour of /find.
+                        bool matched = name.Contains(word);
+
+                        if (!matched)
+                        {
+                            foreach (string nameWord in nameWords)
+                            {
+                                if (nameWord.StartsWith(word, StringComparison.Ordinal))
+                                {
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (!matched)
                         {
                             matchesAll = false;
                             break;

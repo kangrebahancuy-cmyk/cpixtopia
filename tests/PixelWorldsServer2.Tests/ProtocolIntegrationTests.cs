@@ -602,6 +602,9 @@ namespace PixelWorldsServer2.Tests
                     firstUserID = client.UserID;
                     userName = client.Name;
 
+                    Check.True(client.JoinWorld("TUTORIAL2"), "a token account can join a world");
+                    Check.NotNull(client.LoadWorld("TUTORIAL2"), "the world payload arrives for a token account");
+
                     Check.Contains(client.Chat("/item 1"), "Given", "the account works right after the token login");
                 }
 

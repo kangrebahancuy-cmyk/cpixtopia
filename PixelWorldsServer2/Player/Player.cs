@@ -19,6 +19,10 @@ namespace PixelWorldsServer2
         public bool isLoadingWorld = false;
         /// <summary>Set when the database row of this session no longer exists (account merge).</summary>
         public bool suppressSave = false;
+
+        /// <summary>Set by /login: the session leaves the cache once its reply reached the socket.</summary>
+        public bool removeFromCacheAfterReply = false;
+
         public bool IsOnline() => isInGame && Client != null;
 
         public struct PlayerData

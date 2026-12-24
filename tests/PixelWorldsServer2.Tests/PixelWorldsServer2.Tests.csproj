@@ -20,6 +20,8 @@
          reports as NU1903 and therefore fails a -warnaserror build. 2.1.12 is the first version
          outside the affected range and stays on the same major version. -->
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+    <!-- The console tests read pixelworlds.db directly after the server closed it. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
   </ItemGroup>
 
 </Project>

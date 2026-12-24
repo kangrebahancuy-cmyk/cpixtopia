@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using Microsoft.Data.Sqlite;
 using System.Collections.Generic;
 using System.Threading;
 using PixelWorldsServer2.DataManagement;
@@ -140,6 +142,31 @@ namespace PixelWorldsServer2.Tests
             }
         }
 
+
+        /// <summary>Reads the gem amount straight from pixelworlds.db (used after a shutdown).</summary>
+        private static long ReadGemsFromDatabaseFile(string root, long userID)
+        {
+            string path = Path.Combine(root, "pixelworlds.db");
+
+            using (SqliteConnection connection = new SqliteConnection("Data Source=" + path))
+            {
+                connection.Open();
+
+                using (SqliteCommand command = connection.CreateCommand())
+                {
+                    command.CommandText = "SELECT Gems FROM players WHERE ID=@ID";
+                    command.Parameters.AddWithValue("@ID", userID);
+
+                    object value = command.ExecuteScalar();
+
+                    if (value == null || value == DBNull.Value)
+                        return -1;
+
+                    return Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
+        }
+
         private static void ConsoleStop()
         {
             ServerHarness harness = ServerHarness.Start();
@@ -158,7 +185,9 @@ namespace PixelWorldsServer2.Tests
 
                 Check.True(harness.Server.WaitForShutdown(10000), "the shutdown has to finish");
 
-                Check.Equal(500L, Db.Long(harness.Server, "SELECT Gems FROM players WHERE ID=@ID", ("@ID", userID)), "the data was saved before the server stopped");
+                // The server closed its SQLite connection, so read the file with a fresh one:
+                // that is exactly what a restart would see.
+                Check.Equal(500L, ReadGemsFromDatabaseFile(harness.Root, userID), "the data was saved before the server stopped");
             }
             finally
             {

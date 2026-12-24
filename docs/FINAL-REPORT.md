@@ -68,8 +68,19 @@ test tinggal 1 error:
 | --- | --- | --- |
 | `CS1503 AdminConsoleTests.cs(159)`: cannot convert `Task<bool>` to `bool` | test memanggil `WaitForShutdownAsync(10000)` (async) di dalam `Check.True(bool, ...)` | ditambah `PWServer.WaitForShutdown(int timeoutMs)` (blocking, bounded) dan test memakainya |
 
-Status: **project server = terverifikasi build oleh user**; seluruh status lain (test suite, in-game)
-masih **BLOCKED/NOT TESTED** sampai rebuild + `scripts\test.bat` dijalankan.
+Putaran 3 (setelah fix `94acb7b`): **build Release sukses 0 warning untuk kedua project**, dan
+`scripts\test.bat` dijalankan user: **34 dari 39 test lulus, 5 gagal**. Analisis dan perbaikannya:
+
+| Test yang gagal | Akar masalah | Perbaikan |
+| --- | --- | --- |
+| `parser/accepts repeated spaces and tabs` | `char.IsControl('\t')` true, jadi tab **dibuang** (bukan dijadikan spasi): `/gm\thello\tworld` menjadi `/gmhelloworld` → command tidak dikenal, argumen kosong | tab/CR/LF sekarang dinormalisasi menjadi spasi; karakter kontrol lain tetap dibuang |
+| `itemdb/multi word case insensitive search` | `FindByAllWords` hanya `Contains`, jadi kata parsial `dor` tidak cocok dengan `door` (padahal `/find` historis memakai pencarian prefix) | setiap kata cocok bila ada di dalam nama **atau** merupakan awal salah satu kata nama (`dor` → `door`) |
+| `integration//register and /login` | **bug nyata**: `/login` mengeluarkan sesi dari cache **sebelum** reply di-flush, dan paket hanya di-flush dari cache tick → pesan `Logged in as ...` tidak pernah sampai ke client | handler menandai `p.removeFromCacheAfterReply`; `MessageHandler` mengirim reply + resync (`p.Tick()`) **lalu** baru menghapus sesi dari cache |
+| `integration/token login ...` | bug test: setelah login token, test langsung `/item 1` tanpa join world (`/item` butuh world) | test sekarang join `TUTORIAL2` dulu (sekaligus memverifikasi join dengan akun token) |
+| `console/stop shuts the server down cleanly` | bug test: membaca `Gems` lewat koneksi SQLite server yang sudah ditutup (`-1`) | test membaca `pixelworlds.db` langsung lewat koneksi baru setelah shutdown (persis seperti restart) |
+
+Status: build **terverifikasi hijau oleh user**; setelah perbaikan ini test suite menunggu
+dijalankan ulang.
 
 ---
 

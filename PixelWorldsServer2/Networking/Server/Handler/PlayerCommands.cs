@@ -91,7 +91,11 @@ namespace PixelWorldsServer2.Networking.Server
 
             foreach (char c in trimmed)
             {
-                if (!char.IsControl(c))
+                // Whitespace control characters (tab, CR, LF) are separators like a space;
+                // everything else that is a control character is dropped.
+                if (c == '\t' || c == '\r' || c == '\n')
+                    clean.Append(' ');
+                else if (!char.IsControl(c))
                     clean.Append(c);
             }
 
@@ -789,10 +793,12 @@ namespace PixelWorldsServer2.Networking.Server
                     return "Couldn't login right now, try again!";
                 }
 
-                // The temporary guest row is gone; drop the in-memory session as well and
-                // never write that deleted row again (e.g. on disconnect).
+                // The temporary guest row is gone; never write that deleted row again (e.g. on
+                // disconnect). The session is removed from the cache by the caller *after* the
+                // reply was flushed - removing it here would silently drop the "Logged in as"
+                // message, because queued packets are only flushed from the cache tick.
                 p.suppressSave = true;
-                server.RemovePlayerFromCache(currentID);
+                p.removeFromCacheAfterReply = true;
 
                 Util.Log($"Account merge succeeded: temporary account {currentID} is now account {targetID}.");
 

@@ -775,6 +775,26 @@ namespace PixelWorldsServer2.Networking.Server
                 if (resyncAfterReply)
                     p.ForceResync();
 
+                if (p.removeFromCacheAfterReply)
+                {
+                    // /login merged this guest into a real account: push the queued reply and the
+                    // resync request to the socket *before* the session leaves the cache.
+                    p.removeFromCacheAfterReply = false;
+
+                    uint mergedID = p.Data.UserID;
+
+                    try
+                    {
+                        p.Tick();
+                    }
+                    catch (Exception ex)
+                    {
+                        Util.LogWarning("Could not flush the login reply: " + ex.Message);
+                    }
+
+                    pServer.RemovePlayerFromCache(mergedID);
+                }
+
                 return;
             }
 
