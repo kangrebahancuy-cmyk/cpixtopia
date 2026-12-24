@@ -231,17 +231,35 @@ namespace PixelWorldsServer2.Tests
             Send(BuildPlayerDataRequest());
 
             string issued = null;
-            BSONObject tokenUpdate = WaitFor("LoginTokenUpdate", 3000);
+            BSONObject response = null;
+            long deadline = Environment.TickCount64 + timeoutMs;
 
-            if (tokenUpdate != null)
+            // A first logon answers with LoginTokenUpdate + GPd, a known token only with GPd.
+            // Both packets have to be consumed in arrival order, otherwise waiting for the token
+            // packet would throw the GPd answer away.
+            while (response == null && Environment.TickCount64 < deadline)
             {
-                issued = BsonHelper.GetString(tokenUpdate, "Tk", string.Empty);
+                BSONObject message = WaitFor(null, 50);
 
-                if (issued != null && issued.Length > 0)
-                    CogToken = issued;
+                if (message == null)
+                    continue;
+
+                if (BsonHelper.GetString(message, "ID", string.Empty) == "LoginTokenUpdate")
+                {
+                    string value = BsonHelper.GetString(message, "Tk", string.Empty);
+
+                    if (value.Length > 0)
+                    {
+                        issued = value;
+                        CogToken = value;
+                    }
+
+                    continue;
+                }
+
+                if (BsonHelper.Has(message, "pD"))
+                    response = message;
             }
-
-            BSONObject response = WaitFor(null, m => BsonHelper.Has(m, "pD"), timeoutMs);
 
             if (response == null)
                 throw new InvalidOperationException("The server did not answer the login (GPd) request.");

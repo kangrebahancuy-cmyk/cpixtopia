@@ -288,7 +288,11 @@ namespace PixelWorldsServer2.Tests
                 Check.Equal(2, ItemDB.FindByAllWords("STONE").Length, "search is case insensitive");
                 Check.Equal(1, ItemDB.FindByAllWords("stone wall").Length, "all words have to match");
                 Check.Equal(0, ItemDB.FindByAllWords("stone door").Length, "no item matches both words");
-                Check.True(ItemDB.FindByAllWords("wood dor").Length > 0, "partial word matching still works");
+                // Matching is "word appears inside the name" OR "word is the beginning of a name
+                // word". A typo such as "dor" for "door" is not matched (no fuzzy search).
+                Check.True(ItemDB.FindByAllWords("wood doo").Length > 0, "partial word matching still works");
+                Check.True(ItemDB.FindByAllWords("woode doo").Length > 0, "prefixes of the name words match");
+                Check.Equal(0, ItemDB.FindByAllWords("wood dor").Length, "typos are not guessed");
                 Check.Equal(0, ItemDB.FindByAllWords("zzz").Length, "unknown names find nothing");
                 Check.Equal(1, ItemDB.FindByAnyName("stone b").Length, "the historical prefix search still works");
             }

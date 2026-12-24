@@ -79,8 +79,16 @@ Putaran 3 (setelah fix `94acb7b`): **build Release sukses 0 warning untuk kedua 
 | `integration/token login ...` | bug test: setelah login token, test langsung `/item 1` tanpa join world (`/item` butuh world) | test sekarang join `TUTORIAL2` dulu (sekaligus memverifikasi join dengan akun token) |
 | `console/stop shuts the server down cleanly` | bug test: membaca `Gems` lewat koneksi SQLite server yang sudah ditutup (`-1`) | test membaca `pixelworlds.db` langsung lewat koneksi baru setelah shutdown (persis seperti restart) |
 
-Status: build **terverifikasi hijau oleh user**; setelah perbaikan ini test suite menunggu
-dijalankan ulang.
+Putaran 4 (setelah fix `dfd4c3f`): **37 dari 39 test lulus**, 2 sisa kegagalan ternyata keduanya di
+sisi test:
+
+| Test yang gagal | Akar masalah | Perbaikan |
+| --- | --- | --- |
+| `itemdb/multi word case insensitive search` | ekspektasi test salah: `dor` **bukan** substring/prefix dari `door` (`door` = d-o-o-r), jadi tidak ada pencarian wajar yang bisa mencocokkannya — server butuh fuzzy search untuk itu | test memakai kasus yang benar (`wood doo`, `woode doo`) dan menambah asersi bahwa typo memang **tidak** ditebak (`wood dor` = 0) |
+| `integration/token login without Cognito` | bug helper test: `LoginWithToken` menunggu `LoginTokenUpdate` 3 detik dan **membuang** paket `GPd` yang datang lebih dulu (untuk token yang sudah dikenal, server hanya mengirim `GPd`) | helper sekarang membaca paket sesuai urutan kedatangan, menyimpan `LoginTokenUpdate` bila ada dan berhenti saat `GPd` diterima |
+
+Status: build **terverifikasi hijau oleh user**; menunggu `scripts\test.bat` dijalankan ulang untuk
+konfirmasi 39/39.
 
 ---
 
