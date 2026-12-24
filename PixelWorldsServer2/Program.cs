@@ -1,106 +1,395 @@
-﻿using System;
+using System;
+using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using PixelWorldsServer2.Database;
 using PixelWorldsServer2.DataManagement;
 using PixelWorldsServer2.Networking.Server;
 
 namespace PixelWorldsServer2
 {
-    class Program
+    /// <summary>
+    /// Entry point.
+    ///
+    /// Startup rules kept from the original server (and hardened):
+    ///  * config.txt is read from the working directory, created on first run,
+    ///  * default port is 10001, "port" in config.txt and "--port" on the command line override it,
+    ///  * the server can be started from the repository root (items.txt/player.dat next to the
+    ///    sources) or from a build output folder (assets are copied there by the csproj),
+    ///  * a port that is already in use produces a clear message and exit code 1 (the process
+    ///    never pretends to be running),
+    ///  * Ctrl+C / SIGTERM perform the ordered shutdown (listener -> events -> players ->
+    ///    save -> database -> exit) and the process exits with 0 only when the shutdown
+    ///    completed.
+    /// </summary>
+    internal static class Program
     {
-        [Obsolete]
-        static void Main(string[] args)
-        {
-            Util.Log("Pixel Worlds Server by playingo (C) 2021");
-            Util.Log("Checking config...");
+        private const string Version = "0.1.3";
 
-            if (!File.Exists("config.txt"))
+        private static int Main(string[] args)
+        {
+            int exitCode = 0;
+
+            try
             {
-                using (var fs = File.Create("config.txt"))
+                StartupOptions options = StartupOptions.Parse(args);
+
+                if (options.ShowHelp)
                 {
-                    Util.Log("NOTE: Created config file as it wasn't present.");
+                    PrintUsage();
+                    return 0;
+                }
+
+                Util.StartLogger();
+
+                Util.Log("Pixel Worlds Server by playingo (C) 2021");
+                Util.Log($"Build for .NET 10 / Pixel Worlds v103 (server {Version})");
+
+                string root = ResolveWorkingRoot(options.RootDirectory);
+
+                if (root == null)
+                    return 1;
+
+                Util.Log($"Working directory: {Directory.GetCurrentDirectory()}");
+                Util.Log("Checking config...");
+
+                ServerConfig config = ServerConfig.LoadOrCreate("config.txt");
+
+                int port = options.Port ?? config.Port;
+
+                if (port <= 0 || port > 65535)
+                {
+                    Util.LogError($"Port {port} is not a valid TCP port (1-65535).");
+                    return 1;
+                }
+
+                config.Port = port;
+                Util.Log($"Server port: {port}{(options.Port.HasValue ? " (command line override)" : string.Empty)}");
+                Util.Log($"Beta Msg: {config.EnableBetaMessage}");
+                Util.Log("Configuration:\n" + config.Describe());
+
+                if (!ValidateAssets())
+                    return 1;
+
+                Util.Log("Checking SQLite db...");
+                Util.Log("Item database is being loaded...");
+
+                if (!ItemDB.Initialize("items.txt"))
+                {
+                    Util.LogError("The item database could not be initialised - aborting startup.");
+                    return 1;
+                }
+
+                Util.Log("ItemDB initialized!");
+
+                if (!Directory.Exists("maps"))
+                    Directory.CreateDirectory("maps");
+
+                using (PWServer server = new PWServer(port, config))
+                {
+                    Util.staticServer = server;
+                    RegisterShutdownHooks(server);
+
+                    Util.Log("Starting Pixel Worlds Server...");
+
+                    if (!server.Start(out string startError))
+                    {
+                        Util.LogError("ERROR! Could not start Pixel Worlds Server: " + startError);
+                        Util.LogError("Exit code 1.");
+
+                        CleanupLogger();
+                        return 1;
+                    }
+
+                    Util.Log($"Pixel Worlds Server ({Version}) has been started. Hosting now at port {server.Port}!");
+
+                    Util.Log("Initializing Shop...");
+                    Shop.Init();
+                    Util.Log($"Shop OK! ({Shop.offers.Count} offers)");
+
+                    if (config.EnableDiscordBot)
+                    {
+                        Util.Log("Initializing Discord bot...");
+                        DiscordBot.Init(config.DiscordToken);
+                    }
+
+                    server.Admin.Start();
+
+                    Util.Log($"Server is ready. {server.Config.MaxPlayers} max players, protocol version {server.Version}.");
+                    Util.Log("Type 'help' in the console to see the admin commands.");
+
+                    server.WaitForShutdown();
+
+                    exitCode = server.ExitCode;
+                }
+            }
+            catch (Exception ex)
+            {
+                Util.LogError("FATAL: " + ex.GetType().Name + ": " + ex.Message);
+                Util.LogError(ex.StackTrace ?? string.Empty);
+                exitCode = 1;
+            }
+            finally
+            {
+                try
+                {
+                    DiscordBot.ShutdownAsync().GetAwaiter().GetResult();
+                }
+                catch (Exception)
+                {
+                }
+
+                CleanupLogger();
+            }
+
+            return exitCode;
+        }
+
+        private static void CleanupLogger()
+        {
+            try
+            {
+                Util.StopLogger();
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private static void RegisterShutdownHooks(PWServer server)
+        {
+            AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
+            {
+                Util.LogError("Unhandled exception: " + (e.ExceptionObject as Exception)?.Message);
+            };
+
+            TaskScheduler.UnobservedTaskException += (sender, e) =>
+            {
+                Util.LogError("Unobserved task exception: " + e.Exception?.GetBaseException().Message);
+                e.SetObserved();
+            };
+
+            Console.CancelKeyPress += (sender, e) =>
+            {
+                e.Cancel = true; // do not let the runtime kill us before the data is saved
+
+                Util.Log("Ctrl+C received, shutting down...");
+
+                try
+                {
+                    server.ShutdownAsync("Ctrl+C").GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Util.LogError("Shutdown after Ctrl+C failed: " + ex.Message);
+                }
+            };
+
+            TryRegisterPosixSignal(server);
+        }
+
+        private static void TryRegisterPosixSignal(PWServer server)
+        {
+            try
+            {
+                PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+                {
+                    context.Cancel = true;
+
+                    Util.Log("SIGTERM received, shutting down...");
+
+                    try
+                    {
+                        server.ShutdownAsync("SIGTERM").GetAwaiter().GetResult();
+                    }
+                    catch (Exception ex)
+                    {
+                        Util.LogError("Shutdown after SIGTERM failed: " + ex.Message);
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                Util.LogWarning("Could not register SIGTERM handler (not supported on this platform?): " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Resolves the directory that contains config.txt / items.txt / player.dat.
+        /// The current directory wins (starts from the repository root), the build output
+        /// directory is used as a fallback (starts from a published build).
+        /// </summary>
+        private static string ResolveWorkingRoot(string requestedRoot)
+        {
+            if (!string.IsNullOrEmpty(requestedRoot))
+            {
+                try
+                {
+                    string full = Path.GetFullPath(requestedRoot);
+
+                    if (!Directory.Exists(full))
+                    {
+                        Util.LogError($"The directory '{full}' does not exist.");
+
+                        CleanupLogger();
+                        return null;
+                    }
+
+                    Directory.SetCurrentDirectory(full);
+                    return full;
+                }
+                catch (Exception ex)
+                {
+                    Util.LogError($"Could not switch to the requested directory '{requestedRoot}': {ex.Message}");
+
+                    CleanupLogger();
+                    return null;
                 }
             }
 
-            string conf = File.ReadAllText("config.txt");
-
-            Util.TextScanner scanner = new Util.TextScanner(conf);
-
-            int port = 10001;
             try
             {
-                port = scanner.GetValueFromKey<int>("port");
-                Util.Log($"Server port: {port}");
-                Util.Log($"Beta Msg: {scanner.GetValueFromKey<string>("enable_beta_message")}");
-            }
-            catch
-            {
+                string current = Directory.GetCurrentDirectory();
 
-            }
+                if (HasGameAssets(current))
+                    return current;
 
-            PWServer pwServer = new PWServer(port);
-            Util.StartLogger(pwServer);
+                string baseDirectory = AppContext.BaseDirectory;
 
-            Util.Log("Checking SQLite db...");
-
-            var pSQL = pwServer.GetSQL();
-            if (pSQL.Connect())
-            {
-                pSQL.Query("CREATE TABLE IF NOT EXISTS players (ID INTEGER PRIMARY KEY NOT NULL, " +
-                    "Name varchar(24) NOT NULL DEFAULT '', " +
-                    "CognitoID varchar(64) DEFAULT NULL, " +
-                    "Token varchar(64) DEFAULT NULL, " +
-                    "IP char(20) NOT NULL DEFAULT '0.0.0.0'," +
-                    "Country char(3) NOT NULL DEFAULT '00'," +
-                    "Gems int NOT NULL DEFAULT '0'," +
-                    "ByteCoins int NOT NULL DEFAULT '0'," +
-                    "Settings int NOT NULL DEFAULT '0'," +
-                    "Inventory varbinary(6144) DEFAULT NULL," +
-                    "Pass varchar(32) NOT NULL DEFAULT ''," +
-                    "OPStatus int NOT NULL DEFAULT '0'," +
-                    "BSON MEDIUMBLOB DEFAULT NULL)");
-            }
-            else
-            {
-                Util.Log("Error SQLite database failed! Continuing... (saving of data may not work)");
-            }
-
-            if (!Directory.Exists("maps"))
-                Directory.CreateDirectory("maps");
-
-            ItemDB.Initialize();
-            Util.Log("ItemDB initialized!");
-
-            Util.Log("Starting Pixel Worlds Server...");
-
-            if (pwServer.Start())
-            {
-                Util.Log($"Pixel Worlds Server (0.1.3) has been started. Hosting now at port {pwServer.Port}!");
-
-                Console.CancelKeyPress += delegate 
+                if (HasGameAssets(baseDirectory))
                 {
-                    pwServer.Shutdown();
-                };
-#if DEBUG
-#else
-                Util.Log("Initializing Discord Bot...");
-                DiscordBot.Init();
-                Util.Log("Discord Bot OK!");
-#endif
+                    Util.Log($"Game assets found in the build output folder, switching to '{baseDirectory}'.");
+                    Directory.SetCurrentDirectory(baseDirectory);
+                    return baseDirectory;
+                }
 
-                Util.Log("Initializing Shop...");
-                Shop.Init();
-                Util.Log("Shop OK!");
-
-                while (pwServer.GetServer() != null && !pwServer.wantsShutdown)
-                    pwServer.Host();
-
-                Util.StopLogger();
+                return current;
             }
-            else
+            catch (Exception ex)
             {
-                Util.Log("ERROR! Quitting due to could not start Pixel Worlds Server!");
+                Util.LogError("Could not determine the working directory: " + ex.Message);
+                return null;
+            }
+        }
+
+        private static bool HasGameAssets(string directory)
+        {
+            if (string.IsNullOrEmpty(directory))
+                return false;
+
+            try
+            {
+                return File.Exists(Path.Combine(directory, "items.txt")) ||
+                       File.Exists(Path.Combine(directory, "config.txt"));
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        private static bool ValidateAssets()
+        {
+            bool ok = true;
+
+            if (!File.Exists("items.txt"))
+            {
+                Util.LogError("'items.txt' is missing. Copy it next to the server executable (or into the repository root).");
+                ok = false;
+            }
+
+            if (!File.Exists("player.dat"))
+            {
+                Util.LogError("'player.dat' is missing. Copy it next to the server executable (or into the repository root).");
+                ok = false;
+            }
+
+            return ok;
+        }
+
+        private static void PrintUsage()
+        {
+            Console.WriteLine("PixelWorldsServer2 - Pixel Worlds v103 compatible server");
+            Console.WriteLine();
+            Console.WriteLine("Usage: PixelWorldsServer2 [options]");
+            Console.WriteLine();
+            Console.WriteLine("  --port <port>    Override the port from config.txt (default 10001)");
+            Console.WriteLine("  --root <dir>     Directory that contains config.txt, items.txt, player.dat");
+            Console.WriteLine("  --help           Show this help");
+            Console.WriteLine();
+            Console.WriteLine("The server is controlled through the admin console (type 'help'):");
+            Console.WriteLine("  list, getinfo, givegems, setgems, setrank, save, worlds, stop");
+        }
+
+        /// <summary>Command line options of the server.</summary>
+        private sealed class StartupOptions
+        {
+            public int? Port;
+            public string RootDirectory;
+            public bool ShowHelp;
+
+            public static StartupOptions Parse(string[] args)
+            {
+                StartupOptions options = new StartupOptions();
+
+                if (args == null)
+                    return options;
+
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string arg = args[i] ?? string.Empty;
+                    string lower = arg.ToLowerInvariant();
+
+                    switch (lower)
+                    {
+                        case "--help":
+                        case "-h":
+                        case "/?":
+                            options.ShowHelp = true;
+                            break;
+
+                        case "--port":
+                        case "-p":
+                            if (i + 1 < args.Length && int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int port))
+                            {
+                                options.Port = port;
+                                i++;
+                            }
+                            else
+                            {
+                                Util.LogWarning("--port needs a numeric value, ignoring it.");
+                            }
+                            break;
+
+                        case "--root":
+                            if (i + 1 < args.Length)
+                            {
+                                options.RootDirectory = args[i + 1];
+                                i++;
+                            }
+                            else
+                            {
+                                Util.LogWarning("--root needs a directory, ignoring it.");
+                            }
+                            break;
+
+                        default:
+                            if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out int numericPort))
+                            {
+                                // Backwards compatible: "PixelWorldsServer2 10002" also worked.
+                                options.Port = numericPort;
+                            }
+                            else if (!string.IsNullOrEmpty(arg))
+                            {
+                                Util.LogWarning($"Unknown argument '{arg}' (ignored). Use --help for the options.");
+                            }
+                            break;
+                    }
+                }
+
+                return options;
             }
         }
     }

@@ -1,0 +1,244 @@
+# PixelWorldsServer2 — migrasi ke .NET 10 untuk client v103
+
+Dokumen ini menjelaskan **apa yang diaudit, apa yang diubah, mengapa diubah, dan apa yang
+dipertahankan**. Semua keputusan mengikuti aturan: audit dulu, jangan rewrite borongan, jangan
+hapus fitur, jangan ubah protokol/DB tanpa bukti.
+
+Status verifikasi ada di [`FINAL-REPORT.md`](FINAL-REPORT.md). Ringkasnya: **source sudah
+ditulis ulang/diperbaiki, tetapi belum pernah di-compile dan belum pernah dites dengan client
+v103 di dalam sandbox ini** (tidak ada .NET SDK, host `dotnet`/`nuget` diblokir).
+
+---
+
+## 1. Kondisi awal repositori (hasil audit)
+
+| Area | Temuan |
+| --- | --- |
+| Target framework | `netcoreapp3.1` (EOL), `System.Data.SQLite.Core` (native, tidak jalan di .NET modern tanpa build 32/64-bit) |
+| Event loop | Tidak ada kelas `EventManager`. Setiap paket diproses langsung di thread I/O TCP → satu paket lambat memblokir client lain, tidak ada timeout/supervisi, exception mematikan koneksi |
+| TCP server | Tidak ada kelas `TcpServer`. Listener dibuat di dalam `PWServer`; kalau port 10001 dipakai, proses tetap "terlihat jalan" tanpa listener (tidak ada exit code) |
+| Admin console | **Tidak ada implementasinya sama sekali** di repo asli (tidak dihapus, memang belum pernah ditulis). Hanya `Console.ReadLine` untuk stop |
+| `Shutdown()` | Menutup SQLite **sebelum** menyimpan player/world, tidak menutup listener, tidak menunggu task background |
+| `WorldManager.CheckAll` | Membuat daftar world yang harus di-unload tapi **tidak pernah mengisi daftar itu** → world tidak pernah di-unload |
+| `WorldSession.Serialize()` | Menimpa `WiringLayerHits` (data wiring hilang setiap save) |
+| `SQLiteManager.Close()` | NullReferenceException kalau dipanggil dua kali |
+| `CanFitItem` | Contoh implementasi di repo referensi (`example/Pixel-Worlds-Server-main`) mengubah inventory saat *mengecek* kapasitas |
+| `Player.Save()` | Tidak menyimpan `Name`/`Pass` |
+| `PlayerInventory.Add` | Mengabaikan sisa stack (item hilang kalau inventory penuh) |
+| `/login` | Menulis `CognitoID` + `Token` ke log (**kebocoran kredensial**) |
+| `/pay` | Menerima nominal < 50, > 9.999.999, `NaN`, transfer ke diri sendiri, dua transfer paralel |
+| `/gm` | Menagih 100 gems walaupun pesan gagal dikirim / kosong |
+| `/item` | Bisa mengambil item yang dijual di Shop secara gratis |
+| `/clearinv` | Ada di kode tapi **tidak muncul di `/help`** |
+| `/seed` | **Tidak ada** di repo asli, tidak ada di kedua repo referensi. Hanya ada satu `case` kosong |
+| Flood | Command macro bisa mengirim ratusan `/pay` per detik (tidak ada budget) |
+| `MsgLabels`/protokol | Sudah sesuai v103 dan **tidak diubah** |
+
+---
+
+## 2. Struktur baru
+
+```
+PixelWorldsServer2/
+├─ Program.cs                     entry point, argumen --root/--port, Ctrl+C/SIGTERM, exit code
+├─ Networking/
+│  ├─ FeatherNet.cs               listener + client + framing paket (perbaikan lifecycle)
+│  ├─ BsonHelper.cs               pembacaan BSON bertipe aman (tidak pernah melempar)
+│  └─ Server/
+│     ├─ EventManager.cs          BARU: antrian event per-player + worker + timeout
+│     ├─ PWServer.cs              orkestrasi: start, tick, cache player, shutdown berurutan
+│     ├─ AdminConsole.cs          BARU: console admin (list, getinfo, givegems, ...)
+│     ├─ AccountHelper.cs         BARU: login/registrasi/merge akun Cognito ↔ akun lokal
+│     └─ Handler/
+│        ├─ MessageHandler.cs     decoder paket v103 (semua message ID asli dipertahankan)
+│        └─ PlayerCommands.cs     parser + semua command chat
+├─ Player/{Player,PlayerInventory}.cs
+├─ World/{WorldSession,WorldManager}.cs
+├─ DataManagement/{ServerConfig,ItemDB}.cs
+├─ Database/SQLiteManager.cs      Microsoft.Data.Sqlite
+└─ DiscordBot.cs
+```
+
+`EventManager` dan "TcpServer" **tidak ada** di repo asli, jadi keduanya diimplementasikan dari nol
+(logika listener TCP ada di `FeatherNet.cs`, yang sudah ada sebelumnya).
+
+---
+
+## 3. Protokol v103 — apa yang dipertahankan
+
+Tidak ada paket baru, tidak ada perubahan urutan field. Identifier dan field yang dipakai:
+
+| Paket masuk | Jawaban | Catatan |
+| --- | --- | --- |
+| `VChk` (`Ver`) | `VN` (`V`) | `DefaultProtocolVersion` dibalas apa adanya |
+| `GPd` | `pD` | berisi `inv` (byte[]), `slots`, `UN`, gems, bytecoins, rank |
+| `TTjW` | `TTjW` + `JR` | `SUCCESS` / `UNAVAILABLE` / `INVALID_NAME` |
+| `Gw` | `GWC` | world di-*serialize* lalu LZMA-compress sebelum dikirim |
+| `LW` | `LW` | leave world |
+| `WCM` | `BGM` | broadcast chat |
+| `HiB` / `HiBB` | `DB` | destroy block |
+| `SB` / `SBB` / `SBW` | `SB`/`SBB`/`SBW` | set block |
+| `MP` | `MP` | movement |
+| `SY` | `SY` | sync time |
+| `P` | `P` | ping |
+| wearables | `WU` / `WR` | tetap |
+
+Paket **`WREU`** dan **`BcsU`** tidak pernah dibuat/dikirim (dilarang).
+
+Perbaikan yang bersifat *defensif* (tidak mengubah format): `mc` divalidasi `1..128`, field
+yang hilang/tipe salah memakai default, satu pesan rusak tidak lagi mematikan koneksi, chat
+non-command > 512 karakter dibuang.
+
+---
+
+## 4. Model konkurensi baru
+
+`EventManager` (baru):
+
+* satu `Channel`/antrian per player → **event satu player diproses berurutan**;
+* worker tiap player berjalan independen → **player lain tidak terblokir**;
+* setiap event dibungkus `try/catch`, exception dicatat dan antrian tetap hidup;
+* event yang antri terlalu lama dibuang dengan peringatan (timeout supervision);
+* `StopAsync(timeout)` menyelesaikan antrian, membatalkan worker, tidak meninggalkan task zombie;
+* batas `MaxQueuedEvents` mencegah memori membengkak kalau client spam.
+
+`FeatherNet`:
+
+* task accept dan task baca per client disimpan dan diawasi; exception tidak lagi jadi *unobserved*;
+* `Stop()` membatalkan token, menutup listener lalu semua socket;
+* kalau bind port gagal → `Start(out error)` mengembalikan `false` dengan pesan jelas, `Program`
+  keluar dengan **exit code 1** dan **tidak pernah** mencetak "server berjalan".
+
+---
+
+## 5. Urutan shutdown (sesuai permintaan)
+
+`PWServer.ShutdownAsync(reason)` — idempoten, aman dipanggil dari thread mana pun:
+
+1. `fServer.Stop()` — berhenti menerima koneksi baru dan menutup socket;
+2. batalkan game loop periodik dan tunggu (maks 3 s);
+3. `EventManager.StopAsync(5000)` — selesaikan event yang sedang jalan;
+4. `SaveAll()` — simpan semua player + semua world yang loaded;
+5. `WorldManager.Clear()` lalu `SQLiteManager.Checkpoint()` + `Close()`;
+6. set exit code, tandai `shutdownComplete`, `Program` keluar.
+
+Dipicu oleh `Ctrl+C`, `SIGTERM`, command console `stop`, atau `Dispose()`.
+
+---
+
+## 6. Format data — tidak berubah
+
+* **Tabel** `players` tetap sama: `ID, Name, CognitoID, Token, IP, Country, Gems, ByteCoins,
+  Settings, Inventory, Pass, OPStatus, BSON`. Tidak ada kolom dihapus/diganti. Yang ditambahkan
+  hanya `CREATE INDEX IF NOT EXISTS` (aditif, tidak menyentuh data).
+* **Inventory** tetap blob 6 byte per item (`short itemID, short flags, short amount`) di kolom
+  `Inventory`, format lama tetap bisa dibaca.
+* **BSON** player (`player.dat` + patch) tetap format lama. Satu kunci baru `starterGiven`
+  ditambahkan **di dalam BSON** (bukan skema DB) supaya `/clearinv` tidak dibatalkan oleh
+  pemberian starter item saat login berikutnya. Akun lama tanpa kunci ini tetap mendapat
+  starter item satu kali seperti sebelumnya.
+* **World** tetap file biner yang sama (`WiringLayerHits` tidak lagi tertimpa). File rusak
+  di-*rename* ke `.corrupt` lalu world di-generate ulang, bukan crash.
+
+---
+
+## 7. Konfigurasi & cara menjalankan
+
+`config.txt` di root (lihat `config.example.txt`):
+
+```ini
+port=10001
+gameversion=92
+maxplayers=200
+autosave_seconds=60
+max_queued_events=256
+enable_discord_bot=false
+discord_token=
+enable_beta_message=true
+```
+
+Semua kunci lama tetap diterima; nama alternatif (`autosave_interval`, `max_players`,
+`protocol_version`, `discord_enabled`, `token`) juga diterima.
+
+```bash
+./scripts/build.sh                       # restore + build Release, warning = error
+./scripts/run.sh                         # port dari config.txt (10001)
+./scripts/run.sh --port 10002            # override port
+./scripts/test.sh                        # test suite
+./scripts/test.sh Pay                    # filter nama test
+dotnet run --project PixelWorldsServer2 -- --root /path/ke/data
+```
+
+Data dicari relatif terhadap `--root` (default: direktori kerja). Jadi binary bisa dijalankan
+dari root repo **atau** dari `bin/Release/net10.0/` selama `--root` diberikan.
+
+---
+
+## 8. Command chat player (semua di `PlayerCommands.cs`)
+
+| Command | Perubahan |
+| --- | --- |
+| `/help` | menampilkan semua command player (termasuk `/clearinv`), format `usage`, tanpa command admin |
+| `/item <id>` | ID divalidasi terhadap `items.txt`, item Shop ditolak, drop 999 untuk item yang tidak bisa di-inventory, posisi/tile divalidasi |
+| `/find <kata...>` | multi-kata, case-insensitive, maks 10 hasil, hasil kosong aman |
+| `/register <nama> <pass>` | validasi 3–24 alfanumerik, nama `Subject_` ditolak, duplikat (`COLLATE NOCASE`) ditolak, akun Cognito tidak rusak, data tamu di-merge |
+| `/login <nama> <pass>` | migrasi akun legacy, **tidak pernah menulis kredensial ke log**, force resync |
+| `/gm <pesan>` | biaya 100 gems hanya kalau broadcast benar-benar terkirim, pesan kosong ditolak, cooldown 5 s |
+| `/spin` | hasil 0–35 dihitung **di server**, tidak ada reward karangan, cooldown 1 s |
+| `/pay <nama> <jumlah>` | 50..9.999.999, hanya angka, tidak boleh diri sendiri, target harus online, `lock (transferLock)` → tidak ada transfer ganda, cooldown 1 s, saldo dicek sebelum transfer |
+| `/clearinv` | benar-benar mengosongkan, disimpan ke DB, mengirim update inventory, lalu resync |
+| `/seed` | **tidak ada implementasi yang bisa diverifikasi** → sengaja **tidak** dibuat. Lihat `FINAL-REPORT.md` |
+| lainnya | `/help`, `/item`, `/find`, `/register`, `/login`, `/gm`, `/spin`, `/pay`, `/clearinv` |
+
+Parser: `Split` → trim + collapse spasi → case-insensitive → validasi jumlah argumen → input
+> 220 karakter (`MaxCommandLength`) atau > 32 argumen ditolak. Chat biasa (tanpa `/`) tidak terpengaruh.
+
+Anti-spam: budget 40 command / 10 detik per player (satu pesan peringatan per window), plus
+cooldown per command seperti tabel di atas.
+
+---
+
+## 9. Admin console (`AdminConsole.cs`)
+
+| Command | Keterangan |
+| --- | --- |
+| `help` / `?` | daftar command |
+| `list` | daftar player online (nama, user id, world) |
+| `getinfo <nama\|id>` | detail player (gems, bytecoins, rank, world, IP) |
+| `givegems <nama> <jumlah>` | tambah/kurangi gems, tersimpan ke DB, tidak pernah negatif |
+| `setgems <nama> <jumlah>` | set nilai absolut (termasuk 0) |
+| `setrank <nama> <player\|moderator\|influencer\|admin>` | ubah `OPStatus` dan `Settings` |
+| `save` | simpan semua player + world sekarang |
+| `worlds` | daftar world yang loaded (nama, pemain, owner) |
+| `stop` | shutdown berurutan lalu exit |
+
+Validasi argumen ketat: jumlah argumen salah, angka bukan angka, player tidak dikenal → pesan
+error jelas dan **tidak** ada perubahan data. Command admin dan command chat player dipisah
+total (dua kelas berbeda, dua jalur berbeda).
+
+---
+
+## 10. Daftar bug + akar masalah + perbaikan
+
+| # | Gejala | Akar masalah | Perbaikan |
+| --- | --- | --- | --- |
+| 1 | server tidak bisa di-build di .NET modern | `netcoreapp3.1` + `System.Data.SQLite` | `net10.0` + `Microsoft.Data.Sqlite` (API dibungkus `SQLiteManager`) |
+| 2 | data hilang setelah shutdown | `Close()` dipanggil sebelum save | urutan shutdown baru |
+| 3 | port terpakai tapi server "jalan" | error bind diabaikan | `Start(out error)`, `Program` → exit 1 |
+| 4 | satu client lambat membekukan semua | parsing di thread I/O | `EventManager` per-player |
+| 5 | world tidak pernah di-unload | `CheckAll` tidak mengisi daftar | daftar removal benar-benar diisi |
+| 6 | wiring world hilang tiap save | `Serialize` menimpa `WiringLayerHits` | field ditulis sekali, benar |
+| 7 | crash saat world file korup | load tanpa guard | backup `.corrupt` + regenerate |
+| 8 | item hilang saat inventory penuh | `Add` mengabaikan sisa | `TryAdd` mengembalikan `leftover` + `AddResult` |
+| 9 | `CanFitItem` mengubah inventory | pengecekan == penambahan | pengecekan murni (tidak ada mutasi), `CanFitItem`/`TryAdd` dipisah |
+| 10 | token Cognito bocor ke log | `Util.Log("CognitoID: ... Token: ...")` | dihapus, hanya user id yang dicatat |
+| 11 | `/pay` bisa minus/NaN/self/duplikat | validasi tidak ada | validasi + `transferLock` + saldo dicek |
+| 12 | `/gm` menagih walau gagal | charge sebelum kirim | charge setelah broadcast sukses |
+| 13 | `/item` item Shop gratis | tidak ada cek Shop | `ItemDB`/`Shop` dicek |
+| 14 | transfer item client bisa > yang dimiliki | jumlah dipercaya dari client | dibatasi `amount` yang dimiliki |
+| 15 | guest bisa "hidup lagi" setelah dihapus | disconnect menyimpan ulang | `suppressSave` |
+| 16 | crash `HandleSetBlock` di tile kosong | `tile` tidak dicek null | guard null |
+| 17 | crash `HandleTryToJoinWorld` tanpa nama | string kosong dipakai langsung | validasi nama world |
+| 18 | flood command | tidak ada budget | budget 40/10 s per player |
+| 19 | starter item kembali setelah `/clearinv` | `Items.Count == 0` dianggap akun baru | flag `starterGiven` di BSON |
+| 20 | lock world hilang saat dihancurkan | tidak dikembalikan ke inventory | langsung ditambahkan ke inventory, sisa di-drop |

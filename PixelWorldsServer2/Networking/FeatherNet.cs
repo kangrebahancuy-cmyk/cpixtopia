@@ -1,18 +1,27 @@
-﻿/* The FeatherNet TCP wrapper is made by github.com/playingoDEERUX (a.k.a RynioBrothers#7761 on Discord). */
+/* The FeatherNet TCP wrapper is made by github.com/playingoDEERUX (a.k.a RynioBrothers#7761 on Discord).
+ *
+ * Hardened for .NET 10 / Pixel Worlds v103:
+ *  - the wire format is untouched:  [int32 length][BSON]  where length = payload + 4 and
+ *    outgoing packets are batched into a single BSON document with "mc" / "m0..mN",
+ *  - the APM (BeginRead/BeginWrite) implementation that lost bytes on packets >= 8192 and
+ *    that disconnected clients that simply filled the receive buffer was replaced by an
+ *    exact-length asynchronous reader/writer pair,
+ *  - every connection owns its reader and writer task; both are supervised (exceptions are
+ *    reported, never silently swallowed) and both are cancelled by a single token,
+ *  - the listener reports *why* it could not bind, so the server can exit with code 1
+ *    instead of pretending to run.
+ */
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Text;
-using System.Net.Sockets;
-using System.Net;
 using System.IO;
-using Kernys.Bson;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
-using PixelWorldsServer2.DataManagement;
-using PixelWorldsServer2.Networking.Server;
 using System.Threading.Tasks;
-using PixelWorldsServer2;
+using Kernys.Bson;
 
 namespace FeatherNet
 {
@@ -32,466 +41,703 @@ namespace FeatherNet
     public struct FeatherDefaults
     {
         public const int PING_CLOCK_MS = 15; // Tickrate. Setting this too low will cause high cpu, 25ms (40 hz) is good.
-        // ^^ use 15 ms (66 hz) if you have a good server.
-
         public const int PING_MULTIPLIER = 1;
         public const int BUFFER_SIZE = 8192;
         public const int MAX_PACKET_SIZE = 160000;
         public const int MIN_TRANSACTION_SIZE = 4;
         public const int TIMEOUT_DURATION = 15000;
+        public const int MAX_PACKETS_PER_FLUSH = 256;
     }
 
-    public class FeatherState
+    /// <summary>
+    /// One client connection. Reading and writing happen on dedicated, supervised tasks.
+    /// All public members are safe to call from any thread.
+    /// </summary>
+    public sealed class FeatherClient
     {
-        public byte[] buffer = new byte[FeatherDefaults.BUFFER_SIZE];
-        public byte[] data;
-        public int bytesReadToData = 0;
-    }
+        private readonly TcpClient client;
+        private readonly NetworkStream stream;
+        private readonly FeatherServer server;
+        private readonly CancellationTokenSource cts = new CancellationTokenSource();
+        private readonly ConcurrentQueue<BSONObject> outgoingPackets = new ConcurrentQueue<BSONObject>();
+        private readonly SemaphoreSlim outgoingSignal = new SemaphoreSlim(0);
+        private readonly string ipString;
 
-    public class FeatherClient
-    {
-        private bool disconnectLater = false;
-        private bool timedOut = false;
-        public bool isDisconnecting() => disconnectLater;
-        public bool isTimedOut() => timedOut;
-        public bool isConnected() => GetClient().Connected;
-        public EventWaitHandle syncHandle = new AutoResetEvent(false);
+        private Task readTask;
+        private Task writeTask;
+        private int closed;
+        private int disconnectRequested;
+        private long lastResponseMs;
+
+        /// <summary>Freely applicable data that the developer may or may not use (Player.PlayerData here).</summary>
+        public object data = null;
+
+        /// <summary>Link to the owner (PWServer).</summary>
+        public object link = null;
+
+        public int pingMul = FeatherDefaults.PING_MULTIPLIER;
+
+        public FeatherClient(TcpClient client, FeatherServer server)
+        {
+            this.client = client;
+            this.server = server;
+
+            try
+            {
+                this.stream = client.GetStream();
+            }
+            catch (Exception)
+            {
+                this.stream = null;
+            }
+
+            try
+            {
+                IPEndPoint endPoint = client.Client.RemoteEndPoint as IPEndPoint;
+                this.ipString = endPoint == null ? "0.0.0.0" : endPoint.Address.ToString();
+            }
+            catch (Exception)
+            {
+                this.ipString = "0.0.0.0";
+            }
+
+            this.lastResponseMs = FeatherUtil.GetTimeMs();
+        }
+
+        /// <summary>Starts the reader/writer tasks. Called by the server right after the connect callback.</summary>
+        internal void Start()
+        {
+            if (stream == null)
+            {
+                Close();
+                return;
+            }
+
+            readTask = Task.Run(() => ReadLoopAsync(cts.Token));
+            writeTask = Task.Run(() => WriteLoopAsync(cts.Token));
+        }
+
+        public TcpClient GetClient() => client;
+
+        public string GetIPString() => ipString;
+
+        public bool isConnected()
+        {
+            if (Volatile.Read(ref closed) != 0)
+                return false;
+
+            try
+            {
+                return client.Connected;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        public bool isDisconnecting() => Volatile.Read(ref disconnectRequested) != 0;
+
+        public bool isTimedOut()
+        {
+            return FeatherUtil.GetTimeMs() - Interlocked.Read(ref lastResponseMs) > FeatherDefaults.TIMEOUT_DURATION;
+        }
+
+        /// <summary>True when there is anything queued for the socket.</summary>
+        public bool areWeSending => !outgoingPackets.IsEmpty;
+
+        public int PendingPacketCount => outgoingPackets.Count;
 
         public bool needsPing()
         {
-            return FeatherUtil.GetTimeMs() > lastResponse + (FeatherDefaults.PING_CLOCK_MS * pingMul);
+            int mul = pingMul < 1 ? 1 : pingMul;
+            return FeatherUtil.GetTimeMs() > Interlocked.Read(ref lastResponseMs) + (FeatherDefaults.PING_CLOCK_MS * mul);
         }
 
-        private TcpClient client = null;
-        private long lastResponse = 0;
-        public int pingMul = 1;
-        private object host = null;
-        public object data = null; // Freely applicable data that developer may or may not use.
-        private List<BSONObject> outgoingPackets = new List<BSONObject>();
-        public List<FeatherEvent> incomingEvents = new List<FeatherEvent>();
-        public object link = null; // can link to any wanted object in here as well. Should suffice for anything extra.
-
-        private void OnEndWrite(IAsyncResult i)
+        public void UpdateLastResponse()
         {
-            try
-            {
-                var ns = client.GetStream();
-                ns.EndWrite(i);
-
-                areWeSending = false;
-            }
-            catch (ArgumentNullException) { }
-            catch (IOException) { }
-            catch (InvalidOperationException) { }
-
-            StartReading(link as PWServer);
-        }
-
-        private void OnEndRead(IAsyncResult i)
-        {
-            bool continueNetwork = false;
-
-            try
-            {
-                var pServer = (PWServer)link;
-                var ns = client.GetStream();
-                int recv = ns.EndRead(i);
-                FeatherState fState = i.AsyncState as FeatherState;
-
-                lock (pServer.locker)
-                {
-                    continueNetwork = client.Connected && !isTimedOut() && !isDisconnecting();
-                    if (recv <= 0 || recv >= FeatherDefaults.BUFFER_SIZE)
-                    {
-                        DisconnectLater();
-                        return;
-                    }
-
-                    if (recv > 0)
-                    {
-                        if (fState.data == null)
-                        {
-                            int num2 = BitConverter.ToInt32(fState.buffer, 0);
-
-                            if (num2 <= 4 || num2 > FeatherDefaults.MAX_PACKET_SIZE)
-                            {
-                                Timeout();
-                                return;
-                            }
-
-                            fState.data = new byte[num2 - 4];
-                            Array.Copy(fState.buffer, 4, fState.data, 0, recv - 4);
-                            fState.bytesReadToData = recv - 4;
-                        }
-                        else
-                        {
-                            Array.Copy(fState.buffer, 0, fState.data, fState.bytesReadToData, recv);
-                            fState.bytesReadToData += recv;
-                        }
-                        if (fState.bytesReadToData == fState.data.Length)
-                        {
-                            // packet is ready!
-                            incomingEvents.Add(Receive(fState.data));
-                        }
-                        else
-                        {
-                            ns.BeginRead(fState.buffer, 0, FeatherDefaults.BUFFER_SIZE, OnEndRead, fState);
-                        }
-                    }
-                }
-            }
-            catch (InvalidOperationException) { }
-            catch (ArgumentOutOfRangeException) { }
-            catch (ArgumentException) { }
-            catch (IOException) { }
-        }
-        public void StartReading(PWServer server)
-        {
-            this.link = server;
-            try
-            {
-                FeatherState fState = new FeatherState();
-
-                var ns = client.GetStream();
-                ns.BeginRead(fState.buffer, 0, FeatherDefaults.BUFFER_SIZE, OnEndRead, fState);
-            }
-            catch (ObjectDisposedException) { }
-            catch (IOException) { }
-            catch (InvalidOperationException) { }
-            catch (SocketException) { }
-        }
-        public string GetIPString()
-        {
-            // Return the IPv4-Address in string format:
-
-            if (client == null)
-                return "0.0.0.0";
-
-            if (!client.Connected)
-                return "0.0.0.0";
-
-            return ((IPEndPoint)client.Client.RemoteEndPoint).Address.ToString();
-        }
-        public object GetHost() => host;
-        public void UpdateLastResponse() 
-        { 
-            lastResponse = FeatherUtil.GetTimeMs();
+            Interlocked.Exchange(ref lastResponseMs, FeatherUtil.GetTimeMs());
             pingMul = FeatherDefaults.PING_MULTIPLIER;
         }
 
-        public bool areWeSending = false;
+        public long GetLastResponseMs() => Interlocked.Read(ref lastResponseMs);
 
-        public bool CanFlush() => outgoingPackets.Count > 0 && areWeSending;
-
-        public void Flush()
+        /// <summary>Queues a BSON packet. The writer task flushes it as soon as possible.</summary>
+        public void Send(BSONObject bObj)
         {
-            if (client == null)
+            if (bObj == null)
                 return;
 
-            if (!client.Connected)
+            if (Volatile.Read(ref closed) != 0 || isDisconnecting())
                 return;
+
+            outgoingPackets.Enqueue(bObj);
 
             try
             {
-                var ns = client.GetStream();
-
-                if (ns.CanWrite && outgoingPackets.Count > 0)
-                {
-                    // Serialize all bson objects into a single one:
-
-                    BSONObject packet = new BSONObject();
-
-                    for (int i = 0; i < outgoingPackets.Count; i++)
-                    {
-                        packet[$"m{i}"] = outgoingPackets[i];
-                    }
-                    packet["mc"] = outgoingPackets.Count;
-
-                    outgoingPackets.Clear();
-
-                    byte[] bData = SimpleBSON.Dump(packet);
-
-                    int len = bData.Length + 4;
-                    byte[] data = new byte[len];
-
-                    Array.Copy(BitConverter.GetBytes(len), data, sizeof(int));
-
-                    if (bData.Length > 0)
-                        Buffer.BlockCopy(bData, 0, data, 4, bData.Length);
-                    else
-                        return; // huh? Treat it to be legal just incase anyway...
-
-                    ns.BeginWrite(data, 0, data.Length, OnEndWrite, null);
-                }
+                outgoingSignal.Release();
             }
-            catch
+            catch (SemaphoreFullException)
             {
-
+                // impossible with an unbounded semaphore, but never crash a game handler
             }
-        }
-
-        public void Send(BSONObject bObj)
-        {
-            outgoingPackets.Add(bObj);
+            catch (ObjectDisposedException)
+            {
+            }
         }
 
         public void SendIfDoesNotContain(BSONObject bObj)
         {
-            string id = bObj["ID"];
-            for (int i = 0; i < outgoingPackets.Count; i++)
+            if (bObj == null)
+                return;
+
+            string id = BsonHelperGetId(bObj);
+
+            foreach (BSONObject pending in outgoingPackets.ToArray())
             {
-                if (outgoingPackets[i]["ID"] == id)
+                if (BsonHelperGetId(pending) == id)
                     return;
             }
 
             Send(bObj);
         }
 
-        public void Free()
+        private static string BsonHelperGetId(BSONObject obj)
         {
-            this.outgoingPackets.Clear();
-            this.client.Close();
+            if (obj == null)
+                return string.Empty;
+
+            if (obj.TryGetValue("ID", out BSONValue value) && value != null)
+                return value.stringValue ?? string.Empty;
+
+            return string.Empty;
         }
 
-        private FeatherEvent Ping()
+        /// <summary>
+        /// Kept for source compatibility. Packets are written by the writer task, so there is
+        /// nothing to do here anymore (calling it is harmless).
+        /// </summary>
+        public void Flush()
         {
-            FeatherEvent ev = new FeatherEvent();
-            ev.client = this;
-            ev.type = FeatherEvent.Types.PING_NOW;
-
-            return ev;
-        }
-
-        private FeatherEvent Disconnect(bool timeout = false)
-        {
-            disconnectLater = false;
-
-            FeatherEvent ev = new FeatherEvent();
-            ev.client = this;
-            ev.type = FeatherEvent.Types.DISCONNECT;
-
-            int flag = 0;
-
-            if (timeout)
-                flag |= (int)FeatherEvent.Flags.TIMEOUT;
-           
-            ev.flags = flag;
-            return ev;
-        }
-
-        public void Timeout() => this.timedOut = true;
-        public void DisconnectLater()
-        {
-            Flush();
-            this.disconnectLater = true;
-        }
-        private FeatherEvent Receive(byte[] buffer)
-        {
-            FeatherEvent ev = new FeatherEvent();
-            ev.client = this;
-            ev.type = FeatherEvent.Types.RECEIVE;
-            ev.packetData = buffer;
-
-            return ev;
-        }
-
-        public FeatherEvent CheckTimeout()
-        {
-            FeatherEvent fEv = new FeatherEvent();
-            fEv.type = FeatherEvent.Types.NONE;
-
-            if (lastResponse + FeatherDefaults.TIMEOUT_DURATION < FeatherUtil.GetTimeMs())
-                fEv = this.Disconnect(true);
-            else if (disconnectLater)
-                fEv = this.Disconnect();
-            else if (needsPing())
-                fEv = this.Ping();
-
-            return fEv;
-        }
-
-        public TcpClient GetClient() { return client; }
-        public FeatherClient(TcpClient client, object host) 
-        { 
-            this.client = client; 
-            this.host = host;
-            this.UpdateLastResponse();
-        }
-    }
-
-    public struct FeatherPacket
-    {
-        public byte[] data;
-        byte flags;
-
-        public FeatherPacket(byte[] data = null, byte flags = 0)
-        {
-            this.data = data;
-            this.flags = flags;
-        }
-    }
-
-    public struct FeatherEvent
-    {
-        public FeatherClient client;
-        public byte[] packetData;
-        public Types type;
-        public int flags;
-
-        public enum Flags
-        {
-            NONE = (1 << 0),
-            TIMEOUT = (1 << 1)
-        }
-
-        public enum Types
-        {
-            NONE,
-            CONNECT,
-            RECEIVE,
-            DISCONNECT,
-            PING_NOW,
-            ERROR
-        }
-    }
-
-    public class FeatherServer
-    {
-        private TcpListener listener = null;
-        private List<FeatherClient> clients = new List<FeatherClient>();
-
-        [Obsolete]
-        public FeatherServer(int port)
-        {
-            if (listener == null)
-            {
-                listener = new TcpListener(port);
-            }
-        }
-
-        public TcpListener GetListener() { return listener; }
-        public FeatherClient[] GetClients() { return clients.ToArray(); }
-
-        public bool Start()
-        {
-            if (listener == null)
-                return false;
+            if (Volatile.Read(ref closed) != 0)
+                return;
 
             try
             {
-                listener.Server.NoDelay = true;
-                listener.Start();
+                outgoingSignal.Release();
             }
-            catch (SocketException) { return false; }
+            catch (SemaphoreFullException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        /// <summary>Flushes pending packets and closes the connection afterwards.</summary>
+        public void DisconnectLater()
+        {
+            Interlocked.Exchange(ref disconnectRequested, 1);
+            Flush();
+        }
+
+        /// <summary>Immediately tears the connection down.</summary>
+        public void Free()
+        {
+            Close();
+        }
+
+        private void Close()
+        {
+            if (Interlocked.Exchange(ref closed, 1) != 0)
+                return;
+
+            try
+            {
+                cts.Cancel();
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                stream?.Dispose();
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                client.Close();
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                server?.OnClientClosed(this);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private async Task ReadLoopAsync(CancellationToken token)
+        {
+            byte[] header = new byte[4];
+
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    if (!await ReadExactAsync(header, 4, token).ConfigureAwait(false))
+                        break;
+
+                    int frameLength = BitConverter.ToInt32(header, 0);
+
+                    if (frameLength <= FeatherDefaults.MIN_TRANSACTION_SIZE || frameLength > FeatherDefaults.MAX_PACKET_SIZE)
+                    {
+                        server?.ReportFault(this, $"invalid frame length ({frameLength} bytes) - closing connection");
+                        break;
+                    }
+
+                    int payloadLength = frameLength - 4;
+                    byte[] payload = new byte[payloadLength];
+
+                    if (!await ReadExactAsync(payload, payloadLength, token).ConfigureAwait(false))
+                        break;
+
+                    Interlocked.Exchange(ref lastResponseMs, FeatherUtil.GetTimeMs());
+
+                    BSONObject packet;
+
+                    try
+                    {
+                        packet = SimpleBSON.Load(payload);
+                    }
+                    catch (Exception ex)
+                    {
+                        server?.ReportFault(this, "BSON decode failed: " + ex.Message);
+                        continue;
+                    }
+
+                    if (packet == null)
+                    {
+                        server?.ReportFault(this, "BSON decode produced no document");
+                        continue;
+                    }
+
+                    server?.DeliverPacket(this, packet);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (IOException)
+            {
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                server?.ReportFault(this, "read loop: " + ex.Message);
+            }
+            finally
+            {
+                Close();
+            }
+        }
+
+        private async Task<bool> ReadExactAsync(byte[] buffer, int count, CancellationToken token)
+        {
+            int read = 0;
+
+            while (read < count)
+            {
+                int got = await stream.ReadAsync(buffer, read, count - read, token).ConfigureAwait(false);
+
+                if (got <= 0)
+                    return false;
+
+                read += got;
+            }
+
+            return true;
+        }
+
+        private async Task WriteLoopAsync(CancellationToken token)
+        {
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    await outgoingSignal.WaitAsync(token).ConfigureAwait(false);
+
+                    await WritePendingAsync(token).ConfigureAwait(false);
+
+                    if (Volatile.Read(ref disconnectRequested) != 0 && outgoingPackets.IsEmpty)
+                        break;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (IOException)
+            {
+            }
+            catch (SocketException)
+            {
+            }
+            catch (Exception ex)
+            {
+                server?.ReportFault(this, "write loop: " + ex.Message);
+            }
+            finally
+            {
+                Close();
+            }
+        }
+
+        private async Task WritePendingAsync(CancellationToken token)
+        {
+            while (!outgoingPackets.IsEmpty && !token.IsCancellationRequested)
+            {
+                List<BSONObject> batch = new List<BSONObject>(FeatherDefaults.MAX_PACKETS_PER_FLUSH);
+
+                while (batch.Count < FeatherDefaults.MAX_PACKETS_PER_FLUSH && outgoingPackets.TryDequeue(out BSONObject packet))
+                {
+                    if (packet != null)
+                        batch.Add(packet);
+                }
+
+                if (batch.Count == 0)
+                    return;
+
+                // Same batching the original server used: one BSON document holding "mc" + m0..mN.
+                BSONObject message = new BSONObject();
+
+                for (int i = 0; i < batch.Count; i++)
+                    message[$"m{i}"] = batch[i];
+
+                message["mc"] = batch.Count;
+
+                byte[] payload = SimpleBSON.Dump(message);
+
+                if (payload == null || payload.Length == 0)
+                    continue;
+
+                int frameLength = payload.Length + 4;
+                byte[] frame = new byte[frameLength];
+
+                Array.Copy(BitConverter.GetBytes(frameLength), frame, 4);
+                Buffer.BlockCopy(payload, 0, frame, 4, payload.Length);
+
+                await stream.WriteAsync(frame, 0, frame.Length, token).ConfigureAwait(false);
+                await stream.FlushAsync(token).ConfigureAwait(false);
+            }
+        }
+
+        internal void WaitForShutdown(int milliseconds)
+        {
+            try
+            {
+                Task[] tasks = new Task[] { readTask, writeTask }.Where(t => t != null).ToArray();
+
+                if (tasks.Length > 0)
+                    Task.WaitAll(tasks, milliseconds);
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    /// <summary>
+    /// Accepts connections and raises events for the game server. No game logic lives here.
+    /// </summary>
+    public sealed class FeatherServer
+    {
+        private readonly int requestedPort;
+        private readonly ConcurrentDictionary<FeatherClient, byte> clients = new ConcurrentDictionary<FeatherClient, byte>();
+
+        private TcpListener listener;
+        private CancellationTokenSource cts;
+        private Task acceptTask;
+        private int maxClients = 200;
+
+        public FeatherServer(int port)
+        {
+            requestedPort = port;
+        }
+
+        /// <summary>Port the server really listens on (useful when port 0 was requested).</summary>
+        public int Port { get; private set; }
+
+        public string LastError { get; private set; } = string.Empty;
+
+        public bool IsRunning => acceptTask != null && !acceptTask.IsCompleted && listener != null;
+
+        public int ClientCount => clients.Count;
+
+        public event Action<FeatherClient> ClientConnected;
+        public event Action<FeatherClient> ClientDisconnected;
+        public event Action<FeatherClient, BSONObject> PacketReceived;
+        public event Action<FeatherClient, string> Fault;
+
+        public void SetClientLimit(int max)
+        {
+            maxClients = max < 1 ? 1 : max;
+        }
+
+        public TcpListener GetListener() => listener;
+
+        public FeatherClient[] GetClients() => clients.Keys.ToArray();
+
+        /// <summary>
+        /// Binds the listener. Returns false and fills <paramref name="error"/> with a human
+        /// readable reason (port in use, permission denied, ...) when it cannot start.
+        /// </summary>
+        public bool Start(out string error)
+        {
+            error = string.Empty;
+
+            if (listener != null)
+            {
+                error = "Server is already listening.";
+                return false;
+            }
+
+            TcpListener newListener = null;
+
+            try
+            {
+                newListener = new TcpListener(IPAddress.Any, requestedPort);
+                newListener.Start(128);
+                newListener.Server.NoDelay = true;
+
+                Port = ((IPEndPoint)newListener.LocalEndpoint).Port;
+            }
+            catch (SocketException ex)
+            {
+                if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
+                {
+                    error = $"Port {requestedPort} is already in use by another process.";
+                }
+                else if (ex.SocketErrorCode == SocketError.AccessDenied)
+                {
+                    error = $"Access denied while binding port {requestedPort}. Try a port above 1024 or run with sufficient privileges.";
+                }
+                else
+                {
+                    error = $"Could not start TCP listener on port {requestedPort}: {ex.Message}";
+                }
+
+                try
+                {
+                    newListener?.Stop();
+                }
+                catch (Exception)
+                {
+                }
+
+                LastError = error;
+                listener = null;
+                return false;
+            }
+            catch (Exception ex)
+            {
+                error = $"Could not start TCP listener on port {requestedPort}: {ex.Message}";
+                LastError = error;
+
+                try
+                {
+                    newListener?.Stop();
+                }
+                catch (Exception)
+                {
+                }
+
+                listener = null;
+                return false;
+            }
+
+            listener = newListener;
+            cts = new CancellationTokenSource();
+            acceptTask = Task.Run(() => AcceptLoopAsync(cts.Token));
+
             return true;
         }
 
         public void Stop()
         {
-            if (listener == null)
-                return;
+            try
+            {
+                cts?.Cancel();
+            }
+            catch (Exception)
+            {
+            }
 
             try
             {
-                listener.Stop();
+                listener?.Stop();
             }
-            catch (SocketException) { }
-        }
-
-        private List<FeatherEvent> CheckIncomingConnections()
-        {
-            List<FeatherEvent> events = new List<FeatherEvent>();
-
-            while (listener.Pending())
+            catch (Exception)
             {
-                FeatherEvent ev = new FeatherEvent();
-                ev.client = new FeatherClient(listener.AcceptTcpClient(), this);
-                ev.type = FeatherEvent.Types.CONNECT;
-                
-                events.Add(ev);
             }
 
-            return events;
-        }
-
-        // CheckClients checks for incoming packets, disconnections and perhaps misc. things:
-
-        private List<FeatherEvent> CheckClients()
-        {
-            List<FeatherEvent> events = new List<FeatherEvent>();
-
-            byte[] buffer = new byte[FeatherDefaults.BUFFER_SIZE];
-
-            foreach (FeatherClient fClient in clients)
+            foreach (FeatherClient client in clients.Keys.ToArray())
             {
-                var ev = fClient.CheckTimeout();
-
-                if (ev.type == FeatherEvent.Types.PING_NOW)
-                    fClient.pingMul++;
-                else if (ev.type == FeatherEvent.Types.DISCONNECT)
+                try
                 {
-                    events.Add(ev);
-                    continue; // dont handle this any further!
+                    client.Free();
                 }
-            
-
-                if (fClient.isTimedOut() || !fClient.isConnected())
-                    continue; // user supposed to time-out later, receiving any packets is not permitted.
-
-                // see what events have been collected up:
-
-                if (fClient.incomingEvents.Count > 0 && !fClient.areWeSending)
+                catch (Exception)
                 {
-                    events.Add(fClient.incomingEvents[0]);
-                    fClient.incomingEvents.RemoveAt(0);
-                }
-
-                if (ev.type != FeatherEvent.Types.NONE)
-                    events.Add(ev);
-            }
-
-            return events;
-        }
-
-        private FeatherEvent[] DispatchEvents()
-        {
-            List<FeatherEvent> events = new List<FeatherEvent>();
-            events.AddRange(CheckIncomingConnections());
-            events.AddRange(CheckClients());
-
-            return events.ToArray();
-        }
-
-        public FeatherEvent[] Service(int timeout = 1)
-        {
-            FeatherEvent[] events = DispatchEvents();
-            foreach (FeatherEvent ev in events)
-            {
-                switch (ev.type)
-                {
-                    case FeatherEvent.Types.CONNECT:
-                        clients.Add(ev.client);
-                        break;
-
-                    case FeatherEvent.Types.DISCONNECT:
-                        if (ev.client == null)
-                            break;
-
-                        clients.Remove(ev.client);
-                        ev.client.Free();
-
-                        break;
-
-                    case FeatherEvent.Types.RECEIVE:
-                        ev.client.UpdateLastResponse();
-                        break;
-
-                    default:
-                        break;
                 }
             }
 
-            return events;
+            Task task = acceptTask;
+            acceptTask = null;
+
+            if (task != null)
+            {
+                try
+                {
+                    task.Wait(1000);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            listener = null;
+        }
+
+        private async Task AcceptLoopAsync(CancellationToken token)
+        {
+            TcpListener activeListener = listener;
+
+            while (!token.IsCancellationRequested && activeListener != null)
+            {
+                TcpClient socket;
+
+                try
+                {
+                    socket = await activeListener.AcceptTcpClientAsync(token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
+                catch (SocketException ex)
+                {
+                    if (token.IsCancellationRequested)
+                        break;
+
+                    ReportFault(null, "accept loop: " + ex.Message);
+                    continue;
+                }
+                catch (Exception ex)
+                {
+                    if (token.IsCancellationRequested)
+                        break;
+
+                    ReportFault(null, "accept loop: " + ex.Message);
+                    continue;
+                }
+
+                try
+                {
+                    if (clients.Count >= maxClients)
+                    {
+                        ReportFault(null, $"connection refused, server is full ({clients.Count}/{maxClients}).");
+                        socket.Close();
+                        continue;
+                    }
+
+                    socket.NoDelay = true;
+
+                    FeatherClient client = new FeatherClient(socket, this);
+                    client.link = null;
+
+                    clients[client] = 0;
+
+                    try
+                    {
+                        ClientConnected?.Invoke(client);
+                    }
+                    catch (Exception ex)
+                    {
+                        ReportFault(client, "connect handler: " + ex.Message);
+                    }
+
+                    client.Start();
+                }
+                catch (Exception ex)
+                {
+                    ReportFault(null, "accept: " + ex.Message);
+
+                    try
+                    {
+                        socket.Close();
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+        }
+
+        internal void DeliverPacket(FeatherClient client, BSONObject packet)
+        {
+            try
+            {
+                PacketReceived?.Invoke(client, packet);
+            }
+            catch (Exception ex)
+            {
+                ReportFault(client, "packet handler: " + ex.Message);
+            }
+        }
+
+        internal void ReportFault(FeatherClient client, string message)
+        {
+            try
+            {
+                Fault?.Invoke(client, message);
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        internal void OnClientClosed(FeatherClient client)
+        {
+            clients.TryRemove(client, out _);
+
+            try
+            {
+                ClientDisconnected?.Invoke(client);
+            }
+            catch (Exception ex)
+            {
+                ReportFault(client, "disconnect handler: " + ex.Message);
+            }
         }
     }
 }

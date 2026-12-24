@@ -1,78 +1,201 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
+using System;
+using System.Globalization;
+using Microsoft.Data.Sqlite;
 
 namespace PixelWorldsServer2.Networking.Server
 {
+    /// <summary>
+    /// Creates/looks up the player record that belongs to a Cognito (Kukouri) identity.
+    ///
+    /// Hardened for the migration:
+    ///  * lookups are parameterized (the old implementation built SQL with string
+    ///    concatenation, which broke on names containing quotes),
+    ///  * a rotated Cognito token no longer creates a *second* account (and therefore no
+    ///    duplicate player with an empty inventory): the existing row is reused and the token
+    ///    is refreshed,
+    ///  * account creation is serialized and retries on a colliding generated name,
+    ///  * readers are always disposed.
+    /// </summary>
     public class AccountHelper
     {
-        PWServer pServer = null;
+        private readonly PWServer pServer;
+        private readonly object loginLock = new object();
+
         public AccountHelper(PWServer pServer)
         {
             this.pServer = pServer;
         }
 
-        // forceRegister: Register Player if not found in Database. If false, null can be returned.
+        /// <summary>
+        /// forceRegister: register the player when the identity is unknown. When false, null
+        /// can be returned.
+        /// </summary>
         public Player LoginPlayer(string cogID, string cogToken, string ip, bool forceRegister = true)
         {
-            Player player = null;
+            if (string.IsNullOrEmpty(cogID) || string.IsNullOrEmpty(cogToken))
+            {
+                Util.LogWarning("LoginPlayer was called without a Cognito id/token.");
+                return null;
+            }
+
             var sql = pServer.GetSQL();
 
-            var cmd = sql.Make("SELECT * FROM players WHERE CognitoID=@CognitoID AND Token=@Token");
+            if (sql == null || !sql.IsOpen)
+            {
+                Util.LogError("LoginPlayer cannot run without an open database.");
+                return null;
+            }
+
+            lock (loginLock)
+            {
+                Player player = FindByCognito(sql, cogID, cogToken);
+
+                if (player != null)
+                    return player;
+
+                // Token rotation: the identity is known but the client sent a new token. Reuse
+                // the existing account instead of creating an empty duplicate.
+                player = FindByCognitoID(sql, cogID);
+
+                if (player != null)
+                {
+                    Util.Log($"Cognito token of player {player.Data.UserID} was refreshed (no duplicate account created).");
+
+                    SqliteCommand refresh = sql.Make("UPDATE players SET Token=@Token, IP=@IP WHERE ID=@ID");
+
+                    if (refresh != null)
+                    {
+                        refresh.Parameters.AddWithValue("@Token", cogToken);
+                        refresh.Parameters.AddWithValue("@IP", ip ?? "0.0.0.0");
+                        refresh.Parameters.AddWithValue("@ID", (long)player.Data.UserID);
+                        sql.PreparedQuery(refresh);
+                    }
+
+                    player.Data.Token = cogToken;
+
+                    return player;
+                }
+
+                if (!forceRegister)
+                    return null;
+
+                return CreateAccount(cogID, cogToken, ip);
+            }
+        }
+
+        private Player FindByCognito(SQLiteManager sql, string cogID, string cogToken)
+        {
+            SqliteCommand cmd = sql.Make("SELECT * FROM players WHERE CognitoID=@CognitoID AND Token=@Token LIMIT 1");
+
+            if (cmd == null)
+                return null;
 
             cmd.Parameters.AddWithValue("@CognitoID", cogID);
             cmd.Parameters.AddWithValue("@Token", cogToken);
 
-            using (var reader = sql.PreparedFetchQuery(cmd))
+            using (SqliteDataReader reader = sql.PreparedFetchQuery(cmd))
             {
-                if (reader != null)
+                if (reader != null && reader.Read())
                 {
-                    if (reader.Read())
-                    {
-                        // Found an entry:
-                        player = new Player(reader);
-                    }
-                    else
-                    {
-                        player = CreateAccount(cogID, cogToken, ip);
-                    }
-                }
-                else
-                {
-                    player = CreateAccount(cogID, cogToken, ip);
+                    Player player = new Player(reader);
+                    player.SetServer(pServer);
+                    return player;
                 }
             }
 
-            return player;
+            return null;
         }
+
+        private Player FindByCognitoID(SQLiteManager sql, string cogID)
+        {
+            SqliteCommand cmd = sql.Make("SELECT * FROM players WHERE CognitoID=@CognitoID ORDER BY ID LIMIT 1");
+
+            if (cmd == null)
+                return null;
+
+            cmd.Parameters.AddWithValue("@CognitoID", cogID);
+
+            using (SqliteDataReader reader = sql.PreparedFetchQuery(cmd))
+            {
+                if (reader != null && reader.Read())
+                {
+                    Player player = new Player(reader);
+                    player.SetServer(pServer);
+                    return player;
+                }
+            }
+
+            return null;
+        }
+
         public Player CreateAccount(string cogID, string cogToken, string ip = "0.0.0.0")
         {
             var sql = pServer.GetSQL();
 
-            var cmd = sql.Make("INSERT INTO players (Name, CognitoID, Token, IP) VALUES (@Name, @CognitoID, @Token, @IP)");
-            cmd.Parameters.AddWithValue("@CognitoID", cogID);
-            cmd.Parameters.AddWithValue("@Token", cogToken);
-            cmd.Parameters.AddWithValue("@IP", ip);
-
-            string name = "Subject_" + Util.RandomString(8); // Name generation soon...
-            cmd.Parameters.AddWithValue("@Name", name);
-
-            if (sql.PreparedQuery(cmd) > 0)
+            if (sql == null || !sql.IsOpen)
             {
-                var p = new Player();
-                p.Data.player = p;
-                p.Data.UserID = (uint)sql.GetLastInsertID();
-                p.Data.CognitoID = cogID;
-                p.Data.Token = cogToken;
-                p.Data.Name = name;
-                p.Data.LastIP = ip;
-                p.pSettings = new PlayerSettings();
-                p.Data.Inventory = new PlayerInventory();
-
-                return p;
+                Util.LogError("CreateAccount cannot run without an open database.");
+                return null;
             }
 
-            return null;
+            string name = GenerateUniqueName(sql);
+
+            SqliteCommand cmd = sql.Make("INSERT INTO players (Name, CognitoID, Token, IP) VALUES (@Name, @CognitoID, @Token, @IP)");
+
+            if (cmd == null)
+                return null;
+
+            cmd.Parameters.AddWithValue("@Name", name);
+            cmd.Parameters.AddWithValue("@CognitoID", cogID);
+            cmd.Parameters.AddWithValue("@Token", cogToken);
+            cmd.Parameters.AddWithValue("@IP", ip ?? "0.0.0.0");
+
+            if (sql.PreparedQuery(cmd) <= 0)
+            {
+                Util.LogError("Could not create a new player row.");
+                return null;
+            }
+
+            long newID = sql.GetLastInsertID();
+
+            Player p = new Player();
+            p.SetServer(pServer);
+            p.Data.player = p;
+            p.Data.UserID = (uint)newID;
+            p.Data.CognitoID = cogID;
+            p.Data.Token = cogToken;
+            p.Data.Name = name;
+            p.Data.LastIP = ip ?? "0.0.0.0";
+            p.pSettings = new PlayerSettings();
+            p.Data.Inventory = new PlayerInventory();
+
+            Util.Log($"Created a new account '{name}' (ID {newID}).");
+
+            return p;
+        }
+
+        /// <summary>Generates a "Subject_XXXXXXXX" name that is not used yet.</summary>
+        private static string GenerateUniqueName(SQLiteManager sql)
+        {
+            for (int attempt = 0; attempt < 25; attempt++)
+            {
+                string candidate = "Subject_" + Util.RandomString(8);
+
+                SqliteCommand cmd = sql.Make("SELECT ID FROM players WHERE Name=@Name COLLATE NOCASE LIMIT 1");
+
+                if (cmd == null)
+                    return candidate;
+
+                cmd.Parameters.AddWithValue("@Name", candidate);
+
+                object existing = sql.Scalar(cmd);
+
+                if (existing == null || existing == DBNull.Value)
+                    return candidate;
+            }
+
+            // Extremely unlikely fallback that is guaranteed to be unique.
+            return "Subject_" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture);
         }
     }
 }

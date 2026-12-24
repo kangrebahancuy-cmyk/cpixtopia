@@ -1,8 +1,65 @@
 # PixelWorldsServer2
+
 First ever Pixel Worlds Private Server (Can be validated by the date this repo was created),
 [Also this is the second version of PWPS, refer to github.com/playingoDEERUX/PixelWorldsServer for V1 which was released way earlier and has less features than this]
 
-Features:
+> **Status migrasi (.NET 10 / client v103):** source sudah dimigrasikan dan diperbaiki, **tetapi
+> belum pernah di-build atau dijalankan** di lingkungan tempat perubahan ini dibuat (tidak ada
+> .NET SDK). Baca [`docs/FINAL-REPORT.md`](docs/FINAL-REPORT.md) untuk status per persyaratan
+> (PASS / FAIL / NOT IMPLEMENTED / NOT TESTED / BLOCKED) dan
+> [`docs/MIGRATION-v103.md`](docs/MIGRATION-v103.md) untuk daftar perubahan + akar masalah setiap bug.
+
+## Requirement
+
+- .NET 10 SDK
+- `player.dat`, `items.txt` di samping executable (atau di folder `--root`)
+- Folder `maps/` (dibuat otomatis; world disimpan sebagai `.map`)
+
+## Build & run
+
+```bash
+./scripts/build.sh                  # restore + Release build, warning = error
+./scripts/run.sh                    # pakai config.txt (default port 10001)
+./scripts/run.sh --port 10002       # override port
+./scripts/run.sh --root /data/pw    # lokasi database/items/player.dat/maps
+./scripts/test.sh                   # 37 test (parser, protokol, admin console)
+./scripts/test.sh Pay               # filter nama test
+```
+
+`config.txt` (lihat `config.example.txt`):
+
+```ini
+port=10001
+gameversion=92
+maxplayers=200
+autosave_seconds=60
+max_queued_events=256
+enable_discord_bot=false
+discord_token=
+enable_beta_message=true
+```
+
+Kalau port sudah dipakai, server mencetak error yang jelas dan keluar dengan **exit code 1**
+(tidak pernah "terlihat jalan" tanpa listener).
+
+`Ctrl+C` / `SIGTERM` / `stop` di console menjalankan shutdown berurutan: stop listener → stop game
+loop → selesaikan event → simpan player & world → tutup DB → exit.
+
+## Admin console
+
+Ketik di terminal server: `help`, `list`, `getinfo <nama|id>`, `givegems <nama> <jumlah>`,
+`setgems <nama> <jumlah>`, `setrank <nama> <player|moderator|influencer|admin>`, `worlds`,
+`save`, `stop`.
+
+## Command chat player
+
+`/help`, `/item <id>`, `/find <kata...>`, `/register <nama> <pass>`, `/login <nama> <pass>`,
+`/gm <pesan>` (100 gems), `/spin`, `/pay <nama> <jumlah>` (50–9.999.999), `/clearinv`.
+
+`/seed` **tidak diimplementasikan** — tidak ada implementasi yang bisa diverifikasi di repo asli
+maupun di kedua repo referensi (lihat `docs/FINAL-REPORT.md` §3).
+
+## Features
 
 - Multiplayer
 - Breaking/Placing Blocks/Water/Gates + Damaging them
@@ -21,17 +78,13 @@ Features:
 - Proper TCP Server with Timeout Handling (within my own FeatherNet TCP wrapper)
 - Easy management
 - Respawning to Spawn Entrance
-- Multithreading (server itself is single-threaded, but sending packets, player sessions and performing most operations on the server itself is thread-safe)
-- Proper Admin Console (can type in commands into the console and do something, for example 'getinfo (username)' to also grab userID and additional infos about the user or e.g 'givegems (userid) (amount)')
+- Multithreading: per-player event queues (one sequential queue per player, players independent), packet sending and sessions are thread-safe
+- Proper Admin Console (see above)
 - Logger Thread
 - Integrated/Embedded Discord Bot
 - Proper Session Management
 - Proper message framing to handle packets beyond 64KB if ever needed (within my own FeatherNet TCP wrapper)
 - Many more
-- Stable: This server is able to handle hundreds of players and hasn't unexpectedly crashed or was ever frozen at all.
 
-Fast & Reliable Code: Uses SQLite as backend for Database Management.
-Have fun with this, I won't maintain this anymore since I've quit.
-
-NOTE: **You need player.dat and items.txt in the same location as server executable to host this.**
-This project uses .NET Core so it is crossplatform for both Windows & Linux.
+Fast & Reliable Code: Uses SQLite as backend for Database Management (Microsoft.Data.Sqlite, so it
+runs on .NET 10 on Windows & Linux without native SQLite builds).

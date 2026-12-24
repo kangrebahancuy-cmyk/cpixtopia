@@ -22,13 +22,19 @@ namespace PixelWorldsServer2.World
         public short SpawnPointX = 36, SpawnPointY = 24;
         public string WorldName = string.Empty;
         private WorldTile[,] tiles = null;
-        public int GetSizeX() => tiles.GetUpperBound(0) + 1;
-        public int GetSizeY() => tiles.GetUpperBound(1) + 1;
+        public int GetSizeX() => tiles == null ? 0 : tiles.GetUpperBound(0) + 1;
+        public int GetSizeY() => tiles == null ? 0 : tiles.GetUpperBound(1) + 1;
+
+        /// <summary>Upper bound for dropped items per world (protects the server from flooding).</summary>
+        public const int MaxCollectables = 4000;
 
         public uint OwnerID = 0;
         public List<Player> Players => players;
         public void AddPlayer(Player p)
         {
+            if (p == null)
+                return;
+
             if (HasPlayer(p) == -1)
                 players.Add(p);
 
@@ -57,7 +63,9 @@ namespace PixelWorldsServer2.World
 
         public void RemoveCollectable(int colID, Player toIgnore = null)
         {
-            collectables.Remove(colID);
+            if (!collectables.Remove(colID))
+                return;
+
             BSONObject bObj = new BSONObject("RC");
             bObj["CollectableID"] = colID;
 
@@ -77,6 +85,12 @@ namespace PixelWorldsServer2.World
 
         public void Drop(int id, int amt, double posX, double posY, int gem = -1)
         {
+            if (collectables.Count >= MaxCollectables)
+                return; // world is full of dropped items, ignore instead of growing forever
+
+            if (amt <= 0)
+                return;
+
             int cId = ++colID;
             BSONObject cObj = new BSONObject("nCo");
             cObj["CollectableID"] = cId;
@@ -121,9 +135,30 @@ namespace PixelWorldsServer2.World
                 return;
             }
 
-            Util.Log("Attempting to load world from DB...");
-            Deserialize(Util.LZMAHelper.DecompressLZMA(File.ReadAllBytes(path)));
-            this.WorldName = worldName;
+            Util.Log("Attempting to load world from file...");
+
+            try
+            {
+                Deserialize(Util.LZMAHelper.DecompressLZMA(File.ReadAllBytes(path)));
+                this.WorldName = worldName;
+            }
+            catch (Exception ex)
+            {
+                Util.LogError($"World file '{path}' is corrupted ({ex.Message}). The file is kept for recovery, a new world is generated.");
+
+                try
+                {
+                    string backup = path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss");
+                    File.Move(path, backup, true);
+                    Util.LogWarning($"Corrupted world file was moved to '{backup}'.");
+                }
+                catch (Exception moveError)
+                {
+                    Util.LogWarning("Could not move the corrupted world file: " + moveError.Message);
+                }
+
+                Generate(worldName);
+            }
         }
 
         public void Generate(string name)
@@ -138,39 +173,81 @@ namespace PixelWorldsServer2.World
 
         public void Save()
         {
+            if (string.IsNullOrEmpty(WorldName) || tiles == null)
+                return;
+
             string path = $"maps/{WorldName}.map";
-            
-            using (MemoryStream ms = new MemoryStream())
+            string tempPath = path + ".tmp";
+
+            try
             {
-                ms.WriteByte(0x1); // version
-                ms.Write(BitConverter.GetBytes(OwnerID));
+                if (!Directory.Exists("maps"))
+                    Directory.CreateDirectory("maps");
 
-                for (int y = 0; y < GetSizeY(); y++)
+                using (MemoryStream ms = new MemoryStream())
                 {
-                    for (int x = 0; x < GetSizeX(); x++)
+                    ms.WriteByte(0x1); // version
+                    ms.Write(BitConverter.GetBytes(OwnerID));
+
+                    int sizeX = GetSizeX();
+                    int sizeY = GetSizeY();
+
+                    for (int y = 0; y < sizeY; y++)
                     {
-                        var tile = GetTile(x, y);
+                        for (int x = 0; x < sizeX; x++)
+                        {
+                            var tile = GetTile(x, y);
 
-                        ms.Write(BitConverter.GetBytes(tile.fg.id));
-                        ms.Write(BitConverter.GetBytes(tile.bg.id));
-                        ms.Write(BitConverter.GetBytes(tile.water.id));
-                        ms.Write(BitConverter.GetBytes(tile.wire.id));
+                            if (tile == null)
+                            {
+                                ms.Write(BitConverter.GetBytes((short)0));
+                                ms.Write(BitConverter.GetBytes((short)0));
+                                ms.Write(BitConverter.GetBytes((short)0));
+                                ms.Write(BitConverter.GetBytes((short)0));
+                                continue;
+                            }
+
+                            ms.Write(BitConverter.GetBytes(tile.fg.id));
+                            ms.Write(BitConverter.GetBytes(tile.bg.id));
+                            ms.Write(BitConverter.GetBytes(tile.water.id));
+                            ms.Write(BitConverter.GetBytes(tile.wire.id));
+                        }
                     }
-                }
 
-                ms.Write(BitConverter.GetBytes(collectables.Values.Count));
-                for (int i = 0; i < collectables.Values.Count; i++)
+                    Collectable[] dropped = collectables.Values.ToArray();
+
+                    ms.Write(BitConverter.GetBytes(dropped.Length));
+
+                    foreach (Collectable col in dropped)
+                    {
+                        ms.Write(BitConverter.GetBytes(col.item));
+                        ms.Write(BitConverter.GetBytes(col.amt));
+                        ms.Write(BitConverter.GetBytes(col.posX));
+                        ms.Write(BitConverter.GetBytes(col.posY));
+                        ms.Write(BitConverter.GetBytes(col.gemType));
+                    }
+
+                    File.WriteAllBytes(tempPath, Util.LZMAHelper.CompressLZMA(ms.ToArray()));
+
+                    // Atomic replace: a crash during the write can never destroy the old map.
+                    if (File.Exists(path))
+                        File.Move(tempPath, path, true);
+                    else
+                        File.Move(tempPath, path, false);
+                }
+            }
+            catch (Exception ex)
+            {
+                Util.LogError($"Could not save world '{WorldName}': {ex.Message}");
+
+                try
                 {
-                    var col = collectables.ElementAt(i).Value;
-                    ms.Write(BitConverter.GetBytes(col.item));
-                    ms.Write(BitConverter.GetBytes(col.amt));
-                    ms.Write(BitConverter.GetBytes(col.posX));
-                    ms.Write(BitConverter.GetBytes(col.posY));
-                    ms.Write(BitConverter.GetBytes(col.gemType));
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
                 }
-
-                File.WriteAllBytes(path, Util.LZMAHelper.CompressLZMA(ms.ToArray()));
-                SpinWait.SpinUntil(() => Util.IsFileReady(path));
+                catch (Exception)
+                {
+                }
             }
         }
 
@@ -335,6 +412,9 @@ namespace PixelWorldsServer2.World
 
         public void Deserialize(byte[] binary)
         {
+            if (binary == null || binary.Length < 5)
+                throw new InvalidDataException("World file is too short.");
+
             // load binary from file
             tiles = new WorldTile[80, 60]; // only this dimension is supported anyways
             for (int i = 0; i < tiles.GetLength(1); i++)
@@ -370,7 +450,28 @@ namespace PixelWorldsServer2.World
                 }
             }
 
-            int dropCount = BitConverter.ToInt16(binary, pos); pos += 4;
+            int dropCount = 0;
+
+            // Save() always wrote the drop count as Int32; older readers consumed Int16 and
+            // then skipped 4 bytes, which only worked by accident. Read it as Int32 (the
+            // stored format) and validate it against the remaining file size.
+            if (pos + 4 <= binary.Length)
+            {
+                dropCount = BitConverter.ToInt32(binary, pos);
+                pos += 4;
+            }
+
+            if (dropCount < 0)
+                dropCount = 0;
+
+            int maxDrops = (binary.Length - pos) / 22;
+
+            if (dropCount > maxDrops)
+            {
+                Util.LogWarning($"World file contains {dropCount} drops but only {maxDrops} fit into the file - ignoring the rest.");
+                dropCount = maxDrops;
+            }
+
             for (int i = 0; i < dropCount; i++)
             {
                 Collectable c = new Collectable();
@@ -384,9 +485,5 @@ namespace PixelWorldsServer2.World
             }
         }
 
-        ~WorldSession()
-        {
-
-        }
     }
 }

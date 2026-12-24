@@ -5,6 +5,8 @@ VisualStudioVersion = 17.1.31911.260
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "PixelWorldsServer2", "PixelWorldsServer2\PixelWorldsServer2.csproj", "{0E89681B-8C6B-4F36-B00C-DC9170879CFC}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "PixelWorldsServer2.Tests", "tests\PixelWorldsServer2.Tests\PixelWorldsServer2.Tests.csproj", "{6F1B2C33-9D4E-4B7A-9C1D-1A2B3C4D5E6F}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -21,6 +23,14 @@ Global
 		{0E89681B-8C6B-4F36-B00C-DC9170879CFC}.Release|Any CPU.Build.0 = Release|Any CPU
 		{0E89681B-8C6B-4F36-B00C-DC9170879CFC}.Release|x64.ActiveCfg = Release|x64
 		{0E89681B-8C6B-4F36-B00C-DC9170879CFC}.Release|x64.Build.0 = Release|x64
+		{6F1B2C33-9D4E-4B7A-9C1D-1A2B3C4D5E6F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6F1B2C33-9D4E-4B7A-9C1D-1A2B3C4D5E6F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6F1B2C33-9D4E-4B7A-9C1D-1A2B3C4D5E6F}.Debug|x64.ActiveCfg = Debug|x64
+		{6F1B2C33-9D4E-4B7A-9C1D-1A2B3C4D5E6F}.Debug|x64.Build.0 = Debug|x64
+		{6F1B2C33-9D4E-4B7A-9C1D-1A2B3C4D5E6F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6F1B2C33-9D4E-4B7A-9C1D-1A2B3C4D5E6F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6F1B2C33-9D4E-4B7A-9C1D-1A2B3C4D5E6F}.Release|x64.ActiveCfg = Release|x64
+		{6F1B2C33-9D4E-4B7A-9C1D-1A2B3C4D5E6F}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

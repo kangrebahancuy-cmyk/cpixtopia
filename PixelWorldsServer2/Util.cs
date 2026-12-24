@@ -1,13 +1,14 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-using System.IO;
-using Kernys.Bson;
-using System.Linq;
-using SevenZip;
-using PixelWorldsServer2.DataManagement;
-using System.Threading;
+using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using Kernys.Bson;
+using PixelWorldsServer2.DataManagement;
+using SevenZip;
 
 namespace PixelWorldsServer2
 {
@@ -22,82 +23,150 @@ namespace PixelWorldsServer2
         }
     }
 
+    /// <summary>
+    /// Logging, console and misc helpers.
+    ///
+    /// Hardened during the .NET 10 migration:
+    ///  * the logger never touches the console cursor/buffer size (that crashed as soon as
+    ///    stdout was redirected, e.g. when running as a service or in a container),
+    ///  * log.txt is written through a single long lived writer instead of opening and
+    ///    closing the file for every single line,
+    ///  * the logger thread is a background thread, so shutdown can never hang on it,
+    ///  * console input is no longer read inside the logger loop (that is what the original
+    ///    implementation did with Console.KeyAvailable + Console.ReadLine, which blocked the
+    ///    logger and made the admin console unusable).
+    /// </summary>
     public class Util
     {
         public static Networking.Server.PWServer staticServer = null;
-        private static Thread loggerThread = new Thread(Logger);
-        private static ConcurrentQueue<string> logQueue = new ConcurrentQueue<string>();
 
-        private static void HandleConsoleInput(string input)
+        private const string LogFilePath = "log.txt";
+
+        private static readonly ConcurrentQueue<string> logQueue = new ConcurrentQueue<string>();
+        private static readonly object logFileLock = new object();
+        private static StreamWriter logWriter = null;
+        private static Thread loggerThread = null;
+        private static volatile bool runningLogger = false;
+
+        public static void Log(string text)
         {
-            string[] vs = input.Split(' ');
-
-            staticServer.ConsoleCommand(vs);
+            logQueue.Enqueue($"[SERVER at {DateTime.Now.ToString("MM/dd/yyyy HH:mm:ss", CultureInfo.InvariantCulture)}]: {text}");
         }
 
-        private static bool runningLogger = true;
+        public static void LogWarning(string text) => Log("[WARN] " + text);
 
-        private static void CheckInput()
-        {
-            while (Console.KeyAvailable)
-            {
-                string input = Console.ReadLine();
-                Util.Log("Admin Console > '" + input + "'");
-                HandleConsoleInput(input);
-            }
-        }
-        private static void Logger()
-        {
-            bool hadOutput = false;
-            string outLog = "";
+        public static void LogError(string text) => Log("[ERROR] " + text);
 
-            while (runningLogger)
-            {
-                CheckInput();
-
-                string toLog = "";
-
-                while (logQueue.TryDequeue(out outLog))
-                    toLog += "\n" + outLog;
-
-                if (toLog.Length > 0)
-                {
-                    Console.SetCursorPosition(0, Console.CursorTop);
-                    Console.Write(new String(' ', Console.BufferWidth));
-
-                    Console.WriteLine(toLog);
-                    File.AppendAllText("log.txt", toLog);
-                    Console.Out.Flush();
-
-                    hadOutput = true;
-                }
-                else if (toLog.Length == 0 && hadOutput)
-                {
-                    hadOutput = false;
-
-                    Console.SetCursorPosition(0, Console.CursorTop);
-                    Console.Write(new String(' ', Console.BufferWidth));
-
-                    Console.Write("Admin Console > ");
-                    Console.Out.Flush();
-                }
-              
-                Thread.Sleep(50);
-            }
-        }
-
+        /// <summary>Starts the asynchronous logger thread (idempotent).</summary>
         public static void StartLogger(Networking.Server.PWServer pServer)
         {
             staticServer = pServer;
+            StartLogger();
+        }
+
+        /// <summary>Starts the asynchronous logger thread (idempotent).</summary>
+        public static void StartLogger()
+        {
+            if (loggerThread != null)
+                return;
+
+            runningLogger = true;
+            loggerThread = new Thread(LoggerLoop)
+            {
+                IsBackground = true,
+                Name = "PWPS-Logger"
+            };
             loggerThread.Start();
         }
 
         public static void StopLogger()
         {
             runningLogger = false;
-            loggerThread.Join();
+
+            Thread thread = loggerThread;
+            loggerThread = null;
+
+            if (thread != null && thread.IsAlive)
+                thread.Join(2000);
+
+            // Flush whatever is left in the queue before closing the file handle.
+            DrainLogQueue();
+
+            lock (logFileLock)
+            {
+                if (logWriter != null)
+                {
+                    try
+                    {
+                        logWriter.Flush();
+                        logWriter.Dispose();
+                    }
+                    catch (Exception)
+                    {
+                        // nothing sensible to do while shutting down
+                    }
+
+                    logWriter = null;
+                }
+            }
         }
-       
+
+        private static void LoggerLoop()
+        {
+            while (runningLogger)
+            {
+                DrainLogQueue();
+                Thread.Sleep(25);
+            }
+
+            DrainLogQueue();
+        }
+
+        private static void DrainLogQueue()
+        {
+            if (logQueue.IsEmpty)
+                return;
+
+            StringBuilder sb = new StringBuilder();
+
+            while (logQueue.TryDequeue(out string line))
+                sb.AppendLine(line);
+
+            if (sb.Length == 0)
+                return;
+
+            string text = sb.ToString();
+
+            try
+            {
+                Console.Write(text);
+                Console.Out.Flush();
+            }
+            catch (Exception)
+            {
+                // Console may be closed/redirected to a broken pipe - never let logging crash.
+            }
+
+            lock (logFileLock)
+            {
+                try
+                {
+                    if (logWriter == null)
+                    {
+                        FileStream fs = new FileStream(LogFilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                        logWriter = new StreamWriter(fs, Encoding.UTF8) { AutoFlush = true };
+                    }
+
+                    logWriter.Write(text);
+                    logWriter.Flush();
+                }
+                catch (Exception)
+                {
+                    // Disk full / read-only directory: logging must not take the server down.
+                }
+            }
+        }
+
         public static bool IsFileReady(string filename)
         {
             // If the file can be opened for exclusive access it means that the file
@@ -129,7 +198,7 @@ namespace PixelWorldsServer2
 
         public static string RandomString(int length)
         {
-            string allowedChars = "ABCDEFGHJKLMNOPQRSTUVWXYZ0123456789";
+            const string allowedChars = "ABCDEFGHJKLMNOPQRSTUVWXYZ0123456789";
 
             char[] letters = new char[length];
             for (int i = 0; i < length; i++)
@@ -141,13 +210,21 @@ namespace PixelWorldsServer2
 
         public static void LogBinary(byte[] bin)
         {
-            Util.Log(String.Format("{0:X2}", Convert.ToUInt64(bin)));
-        }
-        public static void Log(string text)
-        {
-            logQueue.Enqueue("[SERVER at " + DateTime.Now.ToString("MM/dd/yyyy HH:mm:ss") + "]: " + text);
+            if (bin == null)
+            {
+                Log("(null binary)");
+                return;
+            }
+
+            StringBuilder sb = new StringBuilder(bin.Length * 2);
+
+            foreach (byte b in bin)
+                sb.Append(b.ToString("X2", CultureInfo.InvariantCulture));
+
+            Log(sb.ToString());
         }
 
+        /// <summary>Kukouri/game time used by the client (ticks since 0001-01-01 UTC).</summary>
         public static long GetKukouriTime()
         {
             return (DateTime.UtcNow - default(TimeSpan)).Ticks;
@@ -165,13 +242,18 @@ namespace PixelWorldsServer2
 
         public class TextScanner
         {
+            private readonly List<string[]> table = new List<string[]>();
+
             public TextScanner(string str, char separator = '|')
             {
+                if (str == null)
+                    return;
+
                 string[] lines = str.Split('\n');
 
                 foreach (string line in lines)
                 {
-                    string[] rows = line.Split(separator);
+                    string[] rows = line.TrimEnd('\r').Split(separator);
                     table.Add(rows);
                 }
             }
@@ -186,9 +268,9 @@ namespace PixelWorldsServer2
                 string[] rows = GetRows(column);
 
                 if (rows == null)
-                    return "";
+                    return string.Empty;
 
-                return rows.Length > row ? rows[row] : "";
+                return rows.Length > row ? rows[row] : string.Empty;
             }
 
             public string[] Get(string key, int offset = 0)
@@ -199,11 +281,11 @@ namespace PixelWorldsServer2
                     if (arr.Length < 1)
                         continue;
 
-                    if (arr[0] == key && offset == cur) 
+                    if (arr[0].Trim() == key && offset == cur)
                     {
                         return arr.Skip(1).ToArray();
                     }
-                    else if (arr[0] == key)
+                    else if (arr[0].Trim() == key)
                     {
                         cur++;
                     }
@@ -212,41 +294,65 @@ namespace PixelWorldsServer2
                 return null;
             }
 
-            // get the simple neighboured value from the key:
-
-            public T GetValueFromKey<T>(string key, int offset = 0)
+            /// <summary>Returns true when the key exists and could be converted to T.</summary>
+            public bool TryGetValueFromKey<T>(string key, out T value, int offset = 0)
             {
+                value = default(T);
+
                 string[] v = Get(key, offset);
 
-                if (v != null)
+                if (v == null || v.Length == 0)
+                    return false;
+
+                try
                 {
-                    var tCode = Type.GetTypeCode(typeof(T));
-                    switch (tCode)
+                    switch (Type.GetTypeCode(typeof(T)))
                     {
-                      
                         case TypeCode.Double:
-                            return (T)(object)double.Parse(v[0]);
+                            value = (T)(object)double.Parse(v[0].Trim(), CultureInfo.InvariantCulture);
+                            return true;
 
                         case TypeCode.Int32:
-                            return (T)(object)int.Parse(v[0]);
+                            value = (T)(object)int.Parse(v[0].Trim(), CultureInfo.InvariantCulture);
+                            return true;
+
+                        case TypeCode.Int64:
+                            value = (T)(object)long.Parse(v[0].Trim(), CultureInfo.InvariantCulture);
+                            return true;
+
+                        case TypeCode.Boolean:
+                            value = (T)(object)bool.Parse(v[0].Trim());
+                            return true;
 
                         case TypeCode.String:
-                            return (T)(object)v[0];
+                            value = (T)(object)v[0].Trim();
+                            return true;
 
                         default:
-                            break;
+                            return false;
                     }
-                    throw new Exception($"TextScanner type not implemented (Type: {(int)tCode})");
                 }
-
-                throw new Exception("Non existing key or bad offset.");
+                catch (Exception)
+                {
+                    return false;
+                }
             }
 
-            List<string[]> table = new List<string[]>();
+            // Kept for backwards compatibility: throws when the key is missing.
+            public T GetValueFromKey<T>(string key, int offset = 0)
+            {
+                if (TryGetValueFromKey(key, out T value, offset))
+                    return value;
+
+                throw new Exception($"Non existing key or bad offset (key: '{key}').");
+            }
         }
 
         public static void LogBSONInDepth(BSONObject bObj, bool appendToFile = false)
         {
+            if (bObj == null)
+                return;
+
             string data = "====================\n";
             foreach (string key in bObj.Keys)
             {
@@ -257,6 +363,7 @@ namespace PixelWorldsServer2
                     case BSONValue.ValueType.String:
                         data += "\t[BSON] >> KEY: " + key + " VALUE: " + bVal.stringValue + "\n";
                         break;
+
                     case BSONValue.ValueType.Object:
                         {
                             if (bVal is BSONObject)
@@ -268,24 +375,25 @@ namespace PixelWorldsServer2
                             {
                                 data += "\t[BSON] >> KEY: " + key + " VALUE: (is object)\n";
                             }
-                            // that object related shit is more complex so im gonna leave that for later
                             break;
                         }
-                    case BSONValue.ValueType.Array:
-                        {
 
-                            data += "\t[BSON] >> KEY: " + key + " VALUE: (is array)\n";
-                            break;
-                        }
+                    case BSONValue.ValueType.Array:
+                        data += "\t[BSON] >> KEY: " + key + " VALUE: (is array)\n";
+                        break;
+
                     case BSONValue.ValueType.Int32:
-                        data += "\t[BSON] >> KEY: " + key + " VALUE: " + bVal.int32Value.ToString() + "\n";
+                        data += "\t[BSON] >> KEY: " + key + " VALUE: " + bVal.int32Value.ToString(CultureInfo.InvariantCulture) + "\n";
                         break;
+
                     case BSONValue.ValueType.Int64:
-                        data += "\t[BSON] >> KEY: " + key + " VALUE: " + bVal.int64Value.ToString() + "\n";
+                        data += "\t[BSON] >> KEY: " + key + " VALUE: " + bVal.int64Value.ToString(CultureInfo.InvariantCulture) + "\n";
                         break;
+
                     case BSONValue.ValueType.Double:
-                        data += "\t[BSON] >> KEY: " + key + " VALUE: " + bVal.doubleValue.ToString() + "\n";
+                        data += "\t[BSON] >> KEY: " + key + " VALUE: " + bVal.doubleValue.ToString(CultureInfo.InvariantCulture) + "\n";
                         break;
+
                     case BSONValue.ValueType.Boolean:
                         data += "\t[BSON] >> KEY: " + key + " VALUE: " + bVal.boolValue.ToString() + "\n";
                         break;
@@ -296,10 +404,19 @@ namespace PixelWorldsServer2
                 }
             }
             data += "====================\n";
-            Util.Log(data);
+            Log(data);
 
             if (appendToFile)
-                File.AppendAllText("bsonlogs.txt", data);
+            {
+                try
+                {
+                    File.AppendAllText("bsonlogs.txt", data);
+                }
+                catch (Exception)
+                {
+                    // debugging helper only
+                }
+            }
         }
 
         public class LZMAHelper
@@ -307,36 +424,36 @@ namespace PixelWorldsServer2
             public static void CompressFileLZMA(string inFile, string outFile)
             {
                 SevenZip.Compression.LZMA.Encoder coder = new SevenZip.Compression.LZMA.Encoder();
-                FileStream input = new FileStream(inFile, FileMode.Open);
-                FileStream output = new FileStream(outFile, FileMode.Create);
 
-                // Write the encoder properties
-                coder.WriteCoderProperties(output);
+                using (FileStream input = new FileStream(inFile, FileMode.Open, FileAccess.Read))
+                using (FileStream output = new FileStream(outFile, FileMode.Create, FileAccess.Write))
+                {
+                    // Write the encoder properties
+                    coder.WriteCoderProperties(output);
 
-                // Write the decompressed file size.
-                output.Write(BitConverter.GetBytes(input.Length), 0, 8);
+                    // Write the decompressed file size.
+                    output.Write(BitConverter.GetBytes(input.Length), 0, 8);
 
-                // Encode the file.
-                coder.Code(input, output, input.Length, -1, null);
-                output.Flush();
-                output.Close();
+                    // Encode the file.
+                    coder.Code(input, output, input.Length, -1, null);
+                    output.Flush();
+                }
             }
 
-            public static byte[] CompressLZMA(byte[] compressed)
+            public static byte[] CompressLZMA(byte[] uncompressed)
             {
+                if (uncompressed == null)
+                    return Array.Empty<byte>();
+
                 SevenZip.Compression.LZMA.Encoder encoder = new SevenZip.Compression.LZMA.Encoder();
 
-                using (Stream input = new MemoryStream(compressed))
+                using (Stream input = new MemoryStream(uncompressed))
                 {
-                    using (Stream output = new MemoryStream(512000)) // more optimized...
+                    using (Stream output = new MemoryStream(512000))
                     {
-                        encoder.SetCoderProperties(new CoderPropID[]
-                        {
-                        CoderPropID.DictionarySize
-                        }, new object[]
-                        {
-                        (int)512000
-                        });
+                        encoder.SetCoderProperties(
+                            new CoderPropID[] { CoderPropID.DictionarySize },
+                            new object[] { (int)512000 });
 
                         encoder.WriteCoderProperties(output);
                         output.Write(BitConverter.GetBytes(input.Length), 0, 8);
@@ -351,21 +468,25 @@ namespace PixelWorldsServer2
 
             public static byte[] DecompressLZMA(byte[] compressed)
             {
+                if (compressed == null || compressed.Length < 13)
+                    throw new InvalidDataException("LZMA stream is too short to be valid.");
+
                 SevenZip.Compression.LZMA.Decoder coder = new SevenZip.Compression.LZMA.Decoder();
 
                 long fileLength = BitConverter.ToInt64(compressed, 5);
 
+                if (fileLength < 0 || fileLength > int.MaxValue)
+                    throw new InvalidDataException("LZMA header contains an invalid length.");
+
                 using (Stream input = new MemoryStream(compressed))
                 {
-                    using (Stream output = new MemoryStream((int)fileLength)) // more optimized...
+                    using (Stream output = new MemoryStream((int)fileLength))
                     {
-
                         byte[] properties = new byte[5];
-                        input.Read(properties);
+                        ReadExact(input, properties, properties.Length);
 
-
-                        byte[] sig = new byte[8]; // actually the length, again... :/
-                        input.Read(sig);
+                        byte[] sig = new byte[8]; // the uncompressed length, stored again
+                        ReadExact(input, sig, sig.Length);
 
                         coder.SetDecoderProperties(properties);
                         coder.Code(input, output, input.Length, fileLength, null);
@@ -379,23 +500,37 @@ namespace PixelWorldsServer2
             public static void DecompressFileLZMA(string inFile, string outFile)
             {
                 SevenZip.Compression.LZMA.Decoder coder = new SevenZip.Compression.LZMA.Decoder();
-                FileStream input = new FileStream(inFile, FileMode.Open);
-                FileStream output = new FileStream(outFile, FileMode.Create);
 
-                // Read the decoder properties
-                byte[] properties = new byte[5];
-                input.Read(properties, 0, 5);
+                using (FileStream input = new FileStream(inFile, FileMode.Open, FileAccess.Read))
+                using (FileStream output = new FileStream(outFile, FileMode.Create, FileAccess.Write))
+                {
+                    byte[] properties = new byte[5];
+                    ReadExact(input, properties, properties.Length);
 
-                // Read in the decompress file size.
-                byte[] fileLengthBytes = new byte[8];
-                input.Read(fileLengthBytes, 0, 8);
-                long fileLength = BitConverter.ToInt64(fileLengthBytes, 0);
+                    byte[] fileLengthBytes = new byte[8];
+                    ReadExact(input, fileLengthBytes, fileLengthBytes.Length);
 
-                coder.SetDecoderProperties(properties);
-                coder.Code(input, output, input.Length, fileLength, null);
-                output.Flush();
-                output.Close();
-                input.Close();
+                    long fileLength = BitConverter.ToInt64(fileLengthBytes, 0);
+
+                    coder.SetDecoderProperties(properties);
+                    coder.Code(input, output, input.Length, fileLength, null);
+                    output.Flush();
+                }
+            }
+
+            private static void ReadExact(Stream stream, byte[] buffer, int count)
+            {
+                int read = 0;
+
+                while (read < count)
+                {
+                    int got = stream.Read(buffer, read, count - read);
+
+                    if (got <= 0)
+                        throw new EndOfStreamException("Unexpected end of LZMA stream.");
+
+                    read += got;
+                }
             }
         }
     }

@@ -2,16 +2,41 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>netcoreapp3.1</TargetFramework>
+    <!-- Migration: netcoreapp3.1 -> net10.0 -->
+    <TargetFramework>net10.0</TargetFramework>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Platforms>AnyCPU;x64</Platforms>
+    <RootNamespace>PixelWorldsServer2</RootNamespace>
+    <AssemblyName>PixelWorldsServer2</AssemblyName>
+
+    <!-- The code base was written for C# 8 era and relies on classic null handling.
+         Keep nullable disabled so the migration does not change any runtime behaviour. -->
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+
+    <!-- Deterministic, culture independent number parsing/formatting (important for
+         items.txt, config.txt and world map serialization). -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Deterministic>true</Deterministic>
+
+    <!-- Style-only analyzers are disabled on purpose: only real compiler
+         diagnostics (errors + warnings) should influence the build result. -->
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <AnalysisMode>None</AnalysisMode>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Discord.Net" Version="3.1.0" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
     <PackageReference Include="SevenZip" Version="19.0.0" />
-    <PackageReference Include="SQLite" Version="3.13.0" />
-    <PackageReference Include="System.Data.SQLite.Core" Version="1.0.114.3" />
+  </ItemGroup>
+
+  <!-- Runtime assets. They live in the repository root so the server can be started
+       from the source folder, while a build output folder still gets a complete copy. -->
+  <ItemGroup>
+    <None Include="../items.txt" Link="items.txt" CopyToOutputDirectory="PreserveNewest" Condition="Exists('../items.txt')" />
+    <None Include="../player.dat" Link="player.dat" CopyToOutputDirectory="PreserveNewest" Condition="Exists('../player.dat')" />
   </ItemGroup>
 
 </Project>
