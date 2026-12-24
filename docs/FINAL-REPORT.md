@@ -40,7 +40,9 @@ Tanggal: 2026-12-24. Branch: `arena/ee4dca1c-cpixtopia` (belum di-commit/di-push
 | Kurung kurawal/kurung seimbang | scanner yang sadar komentar & string | 0 tidak seimbang |
 | Sisa kode lama | grep `System.Data.SQLite`, `netcoreapp3.1`, `TryPassCooldown`, `WREU`, `BcsU` | tidak ada sisa berbahaya |
 | `dotnet restore PixelWorldsServer2.sln` | dijalankan **user** di Windows (.NET 10 SDK) | **SUCCEEDED** (2 warning NU1903) |
-| `dotnet build -c Release --no-restore -warnaserror` | dijalankan **user** | **FAILED — 9 error**, semuanya sudah diperbaiki (lihat §2a) |
+| `dotnet build -c Release --no-restore -warnaserror` (putaran 1) | dijalankan **user** | **FAILED — 9 error**, semuanya sudah diperbaiki (lihat §2a) |
+| `dotnet build -c Release --no-restore -warnaserror` (putaran 2) | dijalankan **user** | **PixelWorldsServer2: SUCCEEDED** (0 warning, 0 error). Project test: 1 error `CS1503` → sudah diperbaiki, menunggu rebuild |
+| `dotnet restore` setelah pin 2.1.12 | dijalankan **user** | **SUCCEEDED**, NU1903 hilang |
 | Build Release di sandbox | `scripts/build.sh` | **tidak bisa** — `dotnet` tidak ada di sandbox |
 | Test suite | `scripts/test.sh` | **tidak bisa** — butuh `dotnet` |
 
@@ -59,8 +61,15 @@ sudah diperbaiki:
 | `CS0660`/`CS0661` `BSONValue` defines `==`/`!=` but no `Equals`/`GetHashCode` | sama | tambah `override Equals`/`GetHashCode` yang tetap identity-based (perilaku tidak berubah) |
 | `CS0246` `SQLiteManager` not found (×4, `AccountHelper.cs`) | file baru memanggil tipe di namespace `PixelWorldsServer2.Database` tanpa `using` | tambah `using PixelWorldsServer2.Database;` |
 
-Status build tetap **BLOCKED sampai rebuild dijalankan** — perbaikan ini belum diverifikasi oleh
-compiler di sandbox ini.
+Putaran 2 (setelah `git pull` ke `70c7e44`): project server **build sukses tanpa warning**, project
+test tinggal 1 error:
+
+| Error | Penyebab | Perbaikan |
+| --- | --- | --- |
+| `CS1503 AdminConsoleTests.cs(159)`: cannot convert `Task<bool>` to `bool` | test memanggil `WaitForShutdownAsync(10000)` (async) di dalam `Check.True(bool, ...)` | ditambah `PWServer.WaitForShutdown(int timeoutMs)` (blocking, bounded) dan test memakainya |
+
+Status: **project server = terverifikasi build oleh user**; seluruh status lain (test suite, in-game)
+masih **BLOCKED/NOT TESTED** sampai rebuild + `scripts\test.bat` dijalankan.
 
 ---
 

@@ -156,7 +156,7 @@ namespace PixelWorldsServer2.Tests
 
                 harness.Server.Admin.Execute("stop");
 
-                Check.True(harness.Server.WaitForShutdownAsync(10000), "the shutdown has to finish");
+                Check.True(harness.Server.WaitForShutdown(10000), "the shutdown has to finish");
 
                 Check.Equal(500L, Db.Long(harness.Server, "SELECT Gems FROM players WHERE ID=@ID", ("@ID", userID)), "the data was saved before the server stopped");
             }

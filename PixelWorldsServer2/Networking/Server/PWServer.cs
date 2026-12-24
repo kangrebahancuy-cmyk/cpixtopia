@@ -175,6 +175,15 @@ namespace PixelWorldsServer2.Networking.Server
             shutdownComplete.Task.GetAwaiter().GetResult();
         }
 
+        /// <summary>
+        /// Blocking bounded wait for the shutdown. Returns false on timeout.
+        /// Used by the console test runner and by callers that are not async.
+        /// </summary>
+        public bool WaitForShutdown(int timeoutMs)
+        {
+            return WaitForShutdownAsync(timeoutMs).GetAwaiter().GetResult();
+        }
+
         /// <summary>Waits (bounded) for the shutdown to finish. Returns false on timeout.</summary>
         public async Task<bool> WaitForShutdownAsync(int timeoutMs)
         {
