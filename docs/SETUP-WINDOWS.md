@@ -310,6 +310,7 @@ command `save` lalu copy). Semua data player (gems, bytecoins, rank, inventory, 
 | `warning NU1903: Package 'SQLitePCLRaw.lib.e_sqlite3' ... has a known high severity vulnerability` lalu build gagal (`-warnaserror`) | paket transitif 2.1.11 membawa SQLite < 3.50.2 (CVE-2025-6965). Repo ini sudah mem-pin `SQLitePCLRaw.bundle_e_sqlite3` **2.1.12**; kalau masih muncul, pakai cache lama → `dotnet nuget locals all --clear` lalu `dotnet restore PixelWorldsServer2.sln --force` |
 | `'PixelWorldsServer2.exe' is not recognized` | build belum sukses (lihat error di atas) atau Anda berada di folder yang salah. Exe ada di `<repo>\PixelWorldsServer2\bin\Release\net10.0\`; pastikan `dir PixelWorldsServer2\bin\Release\net10.0\PixelWorldsServer2.exe` menemukan filenya |
 | `--root C:\PWServer\cpixtopia` padahal repo ada di `D:\cpixtopia` | `--root` menunjuk folder data. Pakai path repo yang benar: `--root D:\cpixtopia` (folder yang berisi `items.txt`/`player.dat`/`config.txt`) |
+| Build masih error **persis sama** padahal sudah dikabarkan diperbaiki | folder kerja belum ter-update (branch PR belum di-pull) → lihat bagian 13 dan jalankan `git log --oneline -1`; kalau bukan `70c7e44`, jalankan `git fetch` + `git checkout arena/ee4dca1c-cpixtopia` + `git pull --ff-only` |
 | `NU1301` / restore gagal | tidak ada internet atau proxy memblokir NuGet → coba `dotnet nuget list source`, sementara pakai jaringan lain |
 | Console: **port 10001 sudah dipakai** dan proses langsung **exit code 1** | port dipakai proses lain → `netstat -ano | findstr :10001` lalu `taskkill /PID <pid> /F`, atau jalankan `scripts\run.bat --port 10002` (dan arahkan client ke port itu) |
 | Client "connecting..." terus, log server kosong | firewall / port forward / IP salah; cek `netstat -ano | findstr :10001` dan rule firewall |
@@ -323,12 +324,45 @@ command `save` lalu copy). Semua data player (gems, bytecoins, rank, inventory, 
 
 ---
 
-## 13. Update server
+## 13. Update server (wajib sebelum build ulang)
+
+Perubahan hanya ada di branch PR, **belum** di `main`. Kalau build masih menampilkan error yang
+sama seperti sebelumnya, hampir pasti file di folder kerja belum ter-update.
 
 ```bat
-cd C:\PWServer\cpixtopia
-git pull
+cd /d D:\cpixtopia
+git status                            # pastikan tidak ada perubahan lokal yang menahan pull
+git branch --show-current             # harus arena/ee4dca1c-cpixtopia
+git fetch origin
+git checkout arena/ee4dca1c-cpixtopia
+git pull --ff-only origin arena/ee4dca1c-cpixtopia
+git log --oneline -1                  # harus: 70c7e44 Fix the errors from the first real Release build
+```
+
+Kalau ada perubahan lokal yang menahan pull: `git stash` (atau `git checkout -- .` kalau memang
+tidak ada yang perlu disimpan), lalu ulangi `git pull --ff-only`.
+
+**Cek cepat bahwa fix benar-benar ada** (ketiganya harus menemukan sesuatu):
+
+```bat
+findstr /C:"SQLitePCLRaw.bundle_e_sqlite3" PixelWorldsServer2\PixelWorldsServer2.csproj
+findstr /C:"override bool Contains" PixelWorldsServer2\Kernys.Bson\SimpleBSON.cs
+findstr /C:"using PixelWorldsServer2.Database" PixelWorldsServer2\Networking\Server\AccountHelper.cs
+```
+
+Tanda file masih lama:
+
+* error menunjuk `SimpleBSON.cs(646, ...)` (versi lama) bukan `(658, ...)` (versi baru),
+* restore masih menyebut `SQLitePCLRaw.lib.e_sqlite3 2.1.11` (versi baru: 2.1.12),
+* `git log --oneline -1` bukan `70c7e44`.
+
+Setelah itu baru:
+
+```bat
+dotnet nuget locals all --clear
 scripts\build.bat
+scripts\test.bat
+scripts\run.bat
 ```
 
 Database dan world **tidak** perlu dimigrasi: format `players` (SQLite) dan file `maps\*.map`
