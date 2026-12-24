@@ -195,8 +195,38 @@ Yang **sama** dengan pembanding (tidak perlu diubah): lookup akun via `CognitoID
 create bila tidak ada (`AccountHelper`), `mc == 0` = loop kosong (bukan error), paket `VChk` dijawab
 `{ID, VN}`, format framing `[int32 panjang][BSON]`, dan `SendPing` yang men-dedupe.
 
+Putaran 10 — kenapa putaran 9 "tidak mengubah apa pun": **pull-nya gagal, build yang dijalankan
+masih build lama.**
+
+```
+D:\cpixtopia>git pull --ff-only origin arena/ee4dca1c-cpixtopia   REM harus 48e016c
+fatal: couldn't find remote ref REM
+```
+
+Di `cmd.exe` bagian `REM ...` **bukan** komentar; git membacanya sebagai nama ref tambahan. Karena
+itu `scripts\build.bat` berikutnya meng-compile kode lama, dan log yang tampil masih menunjukkan
+tanda build lama:
+
+| Tanda di log user | Artinya |
+| --- | --- |
+| `[WARN] Invalid message count (0, bson type Int32)` untuk paket `{"mc": 0}` | build sebelum `a02a402` (yang menganggap batch kosong sebagai heartbeat) |
+| tidak ada baris `Client login fix: ...` saat start | build sebelum `98eb00f` (fix registry Cognito) |
+| `[TRACE] -> 127.0.0.1 36B [p]` sebelum login | build sebelum `48e016c` (ping ke client yang belum login) |
+| `Unknown argument '--game-version' (ignored)` dan server jalan di **port 92** | `--game-version` belum dikenal, lalu nilai `92` dibaca sebagai port (bug parser) |
+
+Perbaikan putaran ini:
+
+1. **Sidik jari build** dicetak setiap start:
+   `Build features: client-login-registry-fix, empty-batch-ok, no-pre-login-ping, --game-version, --trace, --no-client-identity`.
+   Kalau baris ini tidak ada di log, yang jalan pasti build lama.
+2. **Parser argumen**: opsi yang tidak dikenal tidak pernah lagi dibaca sebagai port (nilai
+   sesudahnya dilewati), jadi `--game-version 92` tidak mungkin membuat server pindah ke port 92.
+3. Versi server dinaikkan ke **0.1.4** dan `SETUP-WINDOWS.md` §13 ditulis ulang: perintah pull tanpa
+   komentar di belakangnya + cara memverifikasi build yang benar-benar jalan.
+
 Status: **FAIL → menunggu uji ulang** dengan build yang memuat: no-op batch kosong (`a02a402`),
-registry Cognito identity (`98eb00f`), tanpa ping ke client yang belum login (putaran ini).
+registry Cognito identity (`98eb00f`), tanpa ping ke client yang belum login (`48e016c`), dan
+`--game-version` (putaran ini).
 
 Selain itu putaran ini menambahkan diagnostik `--trace` (paket masuk/keluar, bentuk `Tk`/`CoID`,
 peringatan paket yang belum didukung, dump `login-gpd.bin`/`login-pd.bin`) dan prosedur diagnosis di

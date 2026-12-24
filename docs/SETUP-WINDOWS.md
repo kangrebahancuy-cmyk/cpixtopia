@@ -459,37 +459,59 @@ command `save` lalu copy). Semua data player (gems, bytecoins, rank, inventory, 
 
 ## 13. Update server (wajib sebelum build ulang)
 
-Perubahan hanya ada di branch PR, **belum** di `main`. Kalau build masih menampilkan error yang
-sama seperti sebelumnya, hampir pasti file di folder kerja belum ter-update.
+Perubahan hanya ada di branch PR, **belum** di `main`. Kalau perilaku server tidak berubah sama
+sekali setelah "sudah pull", hampir pasti pull-nya tidak jalan dan folder kerja masih berisi kode
+lama.
+
+### 13.1 Pull yang benar (satu perintah, tanpa komentar di belakangnya)
 
 ```bat
 cd /d D:\cpixtopia
-git status                            # pastikan tidak ada perubahan lokal yang menahan pull
-git branch --show-current             # harus arena/ee4dca1c-cpixtopia
-git fetch origin
-git checkout arena/ee4dca1c-cpixtopia
+git status
+git branch --show-current
 git pull --ff-only origin arena/ee4dca1c-cpixtopia
-git log --oneline -1                  # harus: 70c7e44 Fix the errors from the first real Release build
+git log --oneline -1
 ```
 
-Kalau ada perubahan lokal yang menahan pull: `git stash` (atau `git checkout -- .` kalau memang
-tidak ada yang perlu disimpan), lalu ulangi `git pull --ff-only`.
+> **Penting:** jangan menempelkan komentar di belakang perintah `git`. Di `cmd.exe`,
+> `git pull --ff-only origin arena/ee4dca1c-cpixtopia   REM catatan` **bukan** komentar — `REM`,
+> `catatan`, dst. dibaca git sebagai nama branch tambahan dan hasilnya:
+> `fatal: couldn't find remote ref REM`. Kalau muncul pesan itu, **tidak ada** yang ter-update.
 
-**Cek cepat bahwa fix benar-benar ada** (ketiganya harus menemukan sesuatu):
+`git status` harus bersih (kalau ada perubahan lokal: `git stash` atau `git checkout -- .`), dan
+`git branch --show-current` harus `arena/ee4dca1c-cpixtopia`.
+
+### 13.2 Cek cepat: build yang jalan itu build baru atau lama
+
+Setiap build mencetak satu baris sidik jari di console:
+
+```
+[SERVER at ...]: Build features: client-login-registry-fix, empty-batch-ok, no-pre-login-ping, --game-version, --trace, --no-client-identity
+```
+
+Cara paling cepat memastikan build baru:
+
+```bat
+scripts\run.bat --help
+```
+
+* Build baru: ada baris `--game-version <n>` dan `--no-client-identity` di daftar opsi.
+* Build lama: `Unknown argument '--game-version' (ignored)` → pull belum jalan.
+
+Tanda lain build lama: baris `[WARN] Invalid message count (0, bson type Int32)` muncul untuk paket
+`{"mc": 0}` (build baru menganggapnya heartbeat dan tidak menulis warning), dan masih ada
+`[TRACE] -> ... 36B [p]` sebelum client login (build baru tidak mengirim ping ke client yang belum
+login).
+
+### 13.3 Cek isi file (opsional)
 
 ```bat
 findstr /C:"SQLitePCLRaw.bundle_e_sqlite3" PixelWorldsServer2\PixelWorldsServer2.csproj
-findstr /C:"override bool Contains" PixelWorldsServer2\Kernys.Bson\SimpleBSON.cs
-findstr /C:"using PixelWorldsServer2.Database" PixelWorldsServer2\Networking\Server\AccountHelper.cs
+findstr /C:"ClientLoginCompatibility" PixelWorldsServer2\Program.cs
+findstr /C:"game-version" PixelWorldsServer2\Program.cs
 ```
 
-Tanda file masih lama:
-
-* error menunjuk `SimpleBSON.cs(646, ...)` (versi lama) bukan `(658, ...)` (versi baru),
-* restore masih menyebut `SQLitePCLRaw.lib.e_sqlite3 2.1.11` (versi baru: 2.1.12),
-* `git log --oneline -1` bukan `70c7e44`.
-
-Setelah itu baru:
+### 13.4 Baru setelah itu build & jalankan
 
 ```bat
 dotnet nuget locals all --clear

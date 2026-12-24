@@ -26,7 +26,14 @@ namespace PixelWorldsServer2
     /// </summary>
     internal static class Program
     {
-        private const string Version = "0.1.3";
+        /// <summary>
+        /// Fingerprint of this build. It only lists behaviour that exists in the current sources,
+        /// so a log that does not show this exact line was produced by an older checkout - which
+        /// is the single most common reason for "the fix did not change anything".
+        /// </summary>
+        private const string BuildFeatures =
+            "Build features: client-login-registry-fix, empty-batch-ok, no-pre-login-ping, --game-version, --trace, --no-client-identity";
+        private const string Version = "0.1.4";
 
         private static int Main(string[] args)
         {
@@ -48,6 +55,7 @@ namespace PixelWorldsServer2
 
                 Util.Log("Pixel Worlds Server by playingo (C) 2021");
                 Util.Log($"Build for .NET 10 / Pixel Worlds v103 (server {Version})");
+                Util.Log(BuildFeatures);
 
                 string root = ResolveWorkingRoot(options.RootDirectory);
 
@@ -362,10 +370,19 @@ namespace PixelWorldsServer2
                 if (args == null)
                     return options;
 
+                bool skipValue = false;
+
                 for (int i = 0; i < args.Length; i++)
                 {
                     string arg = args[i] ?? string.Empty;
                     string lower = arg.ToLowerInvariant();
+
+                    if (skipValue)
+                    {
+                        // Belongs to the option handled in the previous iteration.
+                        skipValue = false;
+                        continue;
+                    }
 
                     switch (lower)
                     {
@@ -424,7 +441,18 @@ namespace PixelWorldsServer2
                             break;
 
                         default:
-                            if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out int numericPort))
+                            if (arg.StartsWith("-", StringComparison.Ordinal) || arg.StartsWith("/", StringComparison.Ordinal))
+                            {
+                                // An unknown option must never turn into the port: the old parser
+                                // happily read "run.bat --game-version 92" as "port 92" and started
+                                // the server on the wrong port.
+                                Util.LogWarning($"Unknown option '{arg}' (ignored). Use --help for the options.");
+
+                                skipValue = i + 1 < args.Length &&
+                                            !args[i + 1].StartsWith("-", StringComparison.Ordinal) &&
+                                            !args[i + 1].StartsWith("/", StringComparison.Ordinal);
+                            }
+                            else if (int.TryParse(arg, NumberStyles.Integer, CultureInfo.InvariantCulture, out int numericPort))
                             {
                                 // Backwards compatible: "PixelWorldsServer2 10002" also worked.
                                 options.Port = numericPort;
