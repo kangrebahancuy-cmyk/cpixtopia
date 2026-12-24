@@ -75,11 +75,22 @@ namespace FeatherNet
         /// <summary>Link to the owner (PWServer).</summary>
         public object link = null;
 
-        /// <summary>
-        /// Raw payload of the last frame that arrived from this client. Used to dump a packet
-        /// that the server rejects, so the exact bytes can be inspected offline.
-        /// </summary>
+        /// <summary>Raw payload of the last frame that arrived from this client.</summary>
         public byte[] lastPayload = null;
+
+        /// <summary>
+        /// Raw payloads in arrival order. Packets are processed in order per client, so the
+        /// handler can take the exact bytes that belong to the packet it is working on (used to
+        /// dump a rejected packet). Bounded, so a client cannot grow it without limit.
+        /// </summary>
+        public readonly ConcurrentQueue<byte[]> payloadHistory = new ConcurrentQueue<byte[]>();
+
+        /// <summary>
+        /// Number of consecutive packets from this client that could not be dispatched. Ten of
+        /// them close the connection; a single odd packet (for example a heartbeat whose message
+        /// counter is null) must never kill a logon in progress.
+        /// </summary>
+        public int badPackets = 0;
 
         public int pingMul = FeatherDefaults.PING_MULTIPLIER;
 
@@ -323,6 +334,11 @@ namespace FeatherNet
                     Interlocked.Exchange(ref lastResponseMs, FeatherUtil.GetTimeMs());
 
                     lastPayload = payload;
+                    payloadHistory.Enqueue(payload);
+
+                    while (payloadHistory.Count > 32 && payloadHistory.TryDequeue(out _))
+                    {
+                    }
 
                     if (PixelWorldsServer2.Util.Verbose)
                     {

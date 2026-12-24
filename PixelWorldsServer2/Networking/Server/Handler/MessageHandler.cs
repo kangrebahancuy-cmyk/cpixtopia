@@ -55,17 +55,20 @@ namespace PixelWorldsServer2.Networking.Server
             if (client == null || bObj == null)
                 return;
 
+            // The exact bytes of this packet (packets are dispatched in arrival order per client).
+            client.payloadHistory.TryDequeue(out byte[] rawPayload);
+
             if (!bObj.ContainsKey(MsgLabels.MessageCount))
             {
                 Util.LogWarning($"Invalid BSON packet (no '{MsgLabels.MessageCount}') from {client.GetIPString()}: " +
                                 $"keys=[{string.Join(",", bObj.Keys)}].");
 
-                DumpRejectedPacket(client);
+                DumpRejectedPacket(client, rawPayload);
 
                 if (TryDispatchWithoutCounter(client, bObj))
                     return;
 
-                client.DisconnectLater();
+                IgnoreUnusablePacket(client);
                 return;
             }
 
@@ -83,12 +86,12 @@ namespace PixelWorldsServer2.Networking.Server
                 // are usually still in the packet, so dispatch them instead of dropping the
                 // session. Nothing is accepted that would not be accepted with a valid counter:
                 // the same dispatch, the same ID whitelist.
-                DumpRejectedPacket(client);
+                DumpRejectedPacket(client, rawPayload);
 
                 if (messageCount <= 0 && TryDispatchWithoutCounter(client, bObj))
                     return;
 
-                client.DisconnectLater();
+                IgnoreUnusablePacket(client);
                 return;
             }
 
@@ -122,17 +125,39 @@ namespace PixelWorldsServer2.Networking.Server
                     Util.LogError($"Failed to handle message '{mID}' from {client.GetIPString()}: {ex.GetType().Name}: {ex.Message}");
                 }
             }
+
+            client.badPackets = 0;
+        }
+
+        /// <summary>
+        /// A single packet that cannot be dispatched is ignored (the client may simply have sent a
+        /// keep-alive with a null counter); ten in a row close the connection so a broken client
+        /// cannot sit in the cache forever.
+        /// </summary>
+        private static void IgnoreUnusablePacket(FeatherClient client)
+        {
+            client.badPackets++;
+
+            if (client.badPackets >= 10)
+            {
+                Util.LogWarning($"{client.badPackets} unusable packets in a row from {client.GetIPString()}, closing the connection.");
+                client.DisconnectLater();
+                return;
+            }
+
+            Util.LogWarning($"Ignoring unusable packet from {client.GetIPString()} ({client.badPackets}/10 before the connection is closed).");
         }
 
         /// <summary>
         /// Stores the exact bytes of a packet that could not be processed (always, not only with
         /// --trace): a rejected login packet is otherwise impossible to diagnose remotely.
         /// </summary>
-        private static void DumpRejectedPacket(FeatherClient client)
+        private static void DumpRejectedPacket(FeatherClient client, byte[] payload)
         {
             try
             {
-                byte[] payload = client.lastPayload;
+                if (payload == null || payload.Length == 0)
+                    payload = client.lastPayload;
 
                 if (payload == null || payload.Length == 0)
                     return;

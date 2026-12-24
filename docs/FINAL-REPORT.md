@@ -124,11 +124,14 @@ koneksi (`DisconnectLater`) → client menampilkan `Critical login error...` dan
 
 Perbaikan pada putaran ini:
 
-1. `mc` yang tidak terbaca **tidak lagi langsung memutus koneksi**: pesan di dalam paket
-   (`m0..mN`, atau paket tanpa wrapper, atau objek bersarang yang punya `ID`) tetap di-dispatch.
+1. `mc` yang tidak terbaca **tidak lagi memutus koneksi**: pesan di dalam paket (`m0..mN`, paket
+   tanpa wrapper, atau objek bersarang yang punya `ID`) tetap di-dispatch; paket yang benar-benar
+   tidak bisa dipakai hanya diabaikan (10 paket berturut-turut baru menutup koneksi).
 2. Peringatan log sekarang menyebut **tipe BSON** `mc` dan daftar key paket, contoh
    `Invalid message count (0, bson type Int32) ... keys=[mc,m0]`.
-3. Byte mentah paket yang ditolak selalu disimpan ke `rejected-packet.bin` (tanpa perlu `--trace`).
+3. Byte mentah paket yang ditolak selalu disimpan ke `rejected-packet.bin` (tanpa perlu `--trace`);
+   isinya diambil dari antrean payload per koneksi, jadi byte yang tersimpan benar-benar milik paket
+   yang ditolak.
 4. `--trace` mencetak hex seluruh payload (bukan 96 byte pertama) untuk paket kecil.
 
 Status: **FAIL** sampai paket client yang sebenarnya bisa dibaca dari `rejected-packet.bin`.
